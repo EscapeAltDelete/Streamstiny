@@ -56,3 +56,51 @@ jobs:
           echo "=== ORIGINAL/REBUILT CODE AND SEGMENT SIZES ==="
           xcrun size -m "$RUNNER_TEMP/original" | head -n 20
           xcrun size -m "$app" | head -n 20
+      - name: Match original instructions to reconstructed debug symbols
+        run: |
+          python3 - <<'PY'
+          import collections, struct, subprocess
+          from pathlib import Path
+          def text_section(path):
+              data = Path(path).read_bytes()
+              if struct.unpack_from('<I', data)[0] != 0xfeedfacf:
+                  raise ValueError(f'not a thin little-endian Mach-O: {path}')
+              ncmds = struct.unpack_from('<I', data, 16)[0]
+              cursor = 32
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from('<II', data, cursor)
+                  if cmd == 0x19:
+                      nsects = struct.unpack_from('<I', data, cursor + 64)[0]
+                      for section in range(nsects):
+                          p = cursor + 72 + section * 80
+                          name, segname, addr, size, offset = struct.unpack_from('<16s16sQQI', data, p)
+                          if name.rstrip(b'\0') == b'__text' and segname.rstrip(b'\0') == b'__TEXT':
+                              return addr, data[offset:offset+size]
+                  cursor += cmdsize
+              raise ValueError('__TEXT,__text not found')
+          app = 'build/device/Build/Products/Release-iphoneos/Streamstiny.app/Streamstiny'
+          dsym = 'build/device/Build/Products/Release-iphoneos/Streamstiny.app.dSYM/Contents/Resources/DWARF/Streamstiny'
+          oldbase, old = text_section('/Users/runner/work/_temp/original')
+          newbase, new = text_section(app)
+          print('ORIGINAL_AND_REBUILT_TEXT',hex(oldbase),len(old),hex(newbase),len(new))
+          for offset in [0x129dc4,0x12aa88,0x12a174,0x13f7d0]:
+              index = 0x100000000 + offset - oldbase
+              votes = collections.Counter()
+              for dist in range(-768, 769, 16):
+                  for length in (32,24,16):
+                      at = index + dist
+                      if at < 0 or at+length > len(old): continue
+                      pattern = old[at:at+length]
+                      pos = new.find(pattern)
+                      if pos < 0 or new.find(pattern, pos+1) >= 0: continue
+                      votes[(newbase+pos)-(oldbase+at)] += length
+              print('FRAME',hex(offset),'anchor_support',votes.most_common(5))
+              if votes:
+                  delta, score = votes.most_common(1)[0]
+                  if score >= 96:
+                      address = 0x100880000 + offset + delta
+                      result = subprocess.run(['xcrun','atos','-arch','arm64','-o',dsym,'-l','0x100880000',hex(address)],text=True,capture_output=True)
+                      print('MATCH',hex(address),'delta',delta,'atos',result.stdout.strip(),'stderr',result.stderr.strip())
+                  else: print('INSUFFICIENT_ANCHOR_SUPPORT')
+              else: print('NO_RECONSTRUCTED_MATCH')
+          PY
