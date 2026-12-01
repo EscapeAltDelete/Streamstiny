@@ -24,6 +24,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
           "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate
           xcodebuild -resolvePackageDependencies -project Streamstiny.xcodeproj -scheme Streamstiny -clonedSourcePackagesDirPath build/SourcePackages -skipPackageUpdates > "$RUNNER_TEMP/resolve.log" 2>&1 || { tail -n 60 "$RUNNER_TEMP/resolve.log"; exit 1; }
+          cp Streamstiny.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved build/SourcePackages/Package.resolved
           python3 scripts/compact_packages.py
           python3 scripts/patch_playback.py
       - name: Compile v0.0.20 with symbols using original optimization
