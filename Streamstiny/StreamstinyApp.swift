@@ -98,9 +98,9 @@ struct ContentView: View {
     }
     .onDisappear {
       mounted = false
-      emotes.releaseMemory(suspend: true)
       Task {
         guard !mounted else { return }
+        emotes.releaseMemory(suspend: true)
         async let chatStop: Void = chat.stop()
         async let directoryStop: Void = library.stop()
         _ = await (chatStop, directoryStop)
@@ -108,9 +108,9 @@ struct ContentView: View {
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background {
-        emotes.releaseMemory(suspend: true)
         Task {
           guard scenePhase == .background else { return }
+          emotes.releaseMemory(suspend: true)
           async let chatStop: Void = chat.stop()
           async let directoryStop: Void = library.stop()
           _ = await (chatStop, directoryStop)
