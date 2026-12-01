@@ -273,8 +273,13 @@ enum PlaybackResolverTests {
           precondition(rejected.status == 502 && PlaybackProtocol.count == 2, "Reject invalid provider URLs before making a request")
         }
         await session.stop()
+        let late = await session.response(path: route.path)
+        precondition(late.status == 502 && PlaybackProtocol.count == 2, "A stopped session must reject late manifest requests without touching URLSession")
+        let clean = await session.waitForClean()
+        precondition(!clean, "A stopped session must not report a clean stream")
+        await session.stop()
       }
-      print("Passed Kick gateway toggles, master routing, direct media, provider isolation, and URL-validation regressions")
+      print("Passed Kick gateway toggles, master routing, direct media, provider isolation, URL validation, and stopped-session regressions")
     }
 
     let player = #"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/master.m3u8"}}"#
