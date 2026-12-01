@@ -62,6 +62,7 @@ private final class PlaybackProtocol: URLProtocol, @unchecked Sendable {
     let reply = Self.replies[key + ":" + client] ?? Self.replies[key]
     Self.lock.unlock()
     guard let (status, body) = reply else { fatalError("Unexpected fixture request: \(key)") }
+    if status == 0 { return } // Leave the request pending until cancelled.
     let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
     self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     self.client?.urlProtocol(self, didLoad: Data(body.utf8))
@@ -279,7 +280,31 @@ enum PlaybackResolverTests {
         precondition(!clean, "A stopped session must not report a clean stream")
         await session.stop()
       }
-      print("Passed Kick gateway toggles, master routing, direct media, provider isolation, URL validation, and stopped-session regressions")
+      let stalledURL = URL(string: "https://test.playback.live-video.net/shutdown.m3u8")!
+      PlaybackProtocol.prepare(["test.playback.live-video.net/shutdown.m3u8": (0, "")])
+      let session = PlaylistSession(source: StreamSource(provider: .kick, key: "channel"),
+        variants: [], resolver: resolver, configuration: config)
+      let route = await session.route(stalledURL, port: 12345)
+      let pending = Task { await session.response(path: route.path) }
+      let clock = ContinuousClock()
+      let deadline = clock.now + .seconds(2)
+      while PlaybackProtocol.count == 0, clock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      precondition(PlaybackProtocol.count == 1, "The fixture request must be in flight before shutdown")
+      let stopped = clock.now
+      await session.stop()
+      let result = await pending.value
+      precondition(result.status == 502 && stopped.duration(to: clock.now) < .seconds(2),
+        "Shutdown must cancel an in-flight manifest request promptly")
+      await withTaskGroup(of: Int.self) { group in
+        for _ in 0..<16 {
+          group.addTask { await session.response(path: route.path).status }
+        }
+        for await status in group { precondition(status == 502) }
+      }
+      precondition(PlaybackProtocol.count == 1, "Concurrent late requests must not create network tasks")
+      print("Passed Kick gateway toggles, master routing, direct media, provider isolation, URL validation, and in-flight/late shutdown regressions")
     }
 
     let player = #"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/master.m3u8"}}"#
