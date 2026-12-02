@@ -121,6 +121,7 @@ actor PlaylistSession {
   private var nextProbe = Date.distantPast
   private var inFlight: [URL: Task<(Int, String), Never>] = [:]
   private var blocked: Set<URL> = []
+  private var stopped = false
   var waiting: Bool { !blocked.isEmpty }
   private(set) var usingBackup = false
   private static let uri = try! NSRegularExpression(pattern: #"URI="([^"]+)""#)
@@ -147,6 +148,7 @@ actor PlaylistSession {
     return URL(string: "http://127.0.0.1:\(port)" + paths[url]!)!
   }
   func response(path: String) async -> (status: Int, text: String) {
+    guard !stopped, !Task.isCancelled else { return (502, "") }
     guard let url = routes[path] else { return (404, "") }
     if let work = inFlight[url] { return await work.value }
     let work = Task { await self.process(url) }
@@ -156,6 +158,8 @@ actor PlaylistSession {
     return result
   }
   private func fetch(_ url: URL) async throws -> (String, URL) {
+    guard !stopped else { throw CancellationError() }
+    try Task.checkCancellation()
     guard allowed(url) else { throw URLError(.unsupportedURL) }
     let (data, response) = try await network.data(from: url)
     try Task.checkCancellation()
@@ -267,18 +271,20 @@ actor PlaylistSession {
     } catch { return nil }
   }
   func stop() {
+    stopped = true
     upgrade?.cancel(); upgrade = nil
     for work in inFlight.values { work.cancel() }
-    inFlight.removeAll(); network.invalidateAndCancel()
+    inFlight.removeAll()
   }
   func waitForClean() async -> Bool {
-    while let url = blocked.first {
+    while !stopped, let url = blocked.first {
       do { try Task.checkCancellation(); try await Task.sleep(for: .seconds(2)) }
       catch { return false }
       let result = await response(path: paths[url]!)
       if result.0 != 200 && result.0 != 503 { blocked.remove(url); return false }
     }
-    return !Task.isCancelled
+    return !stopped && !Task.isCancelled
   }
+  // Invalidate only after all async users have released the session actor.
   deinit { network.invalidateAndCancel() }
 }
