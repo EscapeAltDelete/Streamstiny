@@ -21,18 +21,12 @@ jobs:
                       print('HTTP',r.status,r.url,len(data))
                       return data
               except Exception as e: print('HTTP',url,str(e)); return ''
-          seen=set()
-          for url in ['https://linkers.ooo/streaming/embed/player/ozma?autoplay=1']:
-              html=get(url)
-              print('PAGE',url,html[:25000])
-              for src in re.findall(r'<script[^>]+src=["\']([^"\']+)',html):
-                  address=urllib.parse.urljoin(url,src)
-                  if address in seen or urllib.parse.urlparse(address).hostname not in ['linkers.ooo','www.linkers.ooo','www.destiny.gg','destiny.gg','cdn.destiny.gg']: continue
-                  seen.add(address)
-                  js=get(address)
-                  if not js: continue
-                  print('SCRIPT',address)
-                  matches=list(re.finditer(r'linkers\.ooo|\.m3u8|/api/[^"\'\x60\s]+|webrtc|whep|/embed/|/watch/|/live/',js,re.I))
-                  for m in matches[:160]:
-                      print(js[max(0,m.start()-120):m.end()+300].replace('\n',' ')[:380])
+          base='https://linkers.ooo'
+          js=get(base+'/streaming/assets/embed.js')
+          print('EMBED',js)
+          js=get(base+'/streaming/assets/player.js')
+          lines=js.splitlines()
+          for i,line in enumerate(lines):
+              if re.search(r'bootstrap|playback|manifest|\.src|hls|source|url|token',line,re.I):
+                  print(i+1,line[:500])
           PY
