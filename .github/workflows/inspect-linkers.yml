@@ -21,12 +21,25 @@ jobs:
                       print('HTTP',r.status,r.url,len(data))
                       return data
               except Exception as e: print('HTTP',url,str(e)); return ''
+          import json, uuid
           base='https://linkers.ooo'
-          js=get(base+'/streaming/assets/embed.js')
-          print('EMBED',js)
-          js=get(base+'/streaming/assets/player.js')
-          lines=js.splitlines()
-          for i,line in enumerate(lines):
-              if re.search(r'bootstrap|playback|manifest|\.src|hls|source|url|token',line,re.I):
-                  print(i+1,line[:500])
+          for channel in ['ozma','']:
+              query=urllib.parse.urlencode({'viewer':str(uuid.uuid4()),'channel':channel})
+              raw=get(base+'/streaming/api/v1/bootstrap?'+query)
+              if not raw: continue
+              data=json.loads(raw)
+              print('ROOT_KEYS',list(data))
+              c=data.get('channel')
+              if c:
+                  print('CHANNEL_KEYS',list(c),'state',c.get('state'),'name',c.get('name'))
+                  p=c.get('playback')
+                  if p:
+                      print('PLAYBACK_KEYS',list(p))
+                      u=p.get('url')
+                      if u:
+                          u=urllib.parse.urljoin(base,u)
+                          print('MANIFEST_HOST_PATH',urllib.parse.urlsplit(u)._replace(query='',fragment='').geturl())
+                          raw=get(u)
+                          print('MANIFEST_HEADER',raw[:7], 'MASTER', '#EXT-X-STREAM-INF' in raw)
+              print('CHANNEL_SUMMARY',json.dumps({k:v for k,v in c.items() if k in ['name','state','viewerCount']}) if c else None)
           PY
