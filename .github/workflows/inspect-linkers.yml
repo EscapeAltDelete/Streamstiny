@@ -21,25 +21,27 @@ jobs:
                       print('HTTP',r.status,r.url,len(data))
                       return data
               except Exception as e: print('HTTP',url,str(e)); return ''
-          import json, uuid
+          import json, uuid, subprocess, shutil
           base='https://linkers.ooo'
-          for channel in ['ozma','']:
-              query=urllib.parse.urlencode({'viewer':str(uuid.uuid4()),'channel':channel})
-              raw=get(base+'/streaming/api/v1/bootstrap?'+query)
-              if not raw: continue
-              data=json.loads(raw)
-              print('ROOT_KEYS',list(data))
-              c=data.get('channel')
-              if c:
-                  print('CHANNEL_KEYS',list(c),'state',c.get('state'),'name',c.get('name'))
-                  p=c.get('playback')
-                  if p:
-                      print('PLAYBACK_KEYS',list(p))
-                      u=p.get('url')
-                      if u:
-                          u=urllib.parse.urljoin(base,u)
-                          print('MANIFEST_HOST_PATH',urllib.parse.urlsplit(u)._replace(query='',fragment='').geturl())
-                          raw=get(u)
-                          print('MANIFEST_HEADER',raw[:7], 'MASTER', '#EXT-X-STREAM-INF' in raw)
-              print('CHANNEL_SUMMARY',json.dumps({k:v for k,v in c.items() if k in ['name','state','viewerCount']}) if c else None)
+          query=urllib.parse.urlencode({'viewer':str(uuid.uuid4()),'channel':'ozma'})
+          data=json.loads(get(base+'/streaming/api/v1/bootstrap?'+query))
+          c=data.get('channel') or {}
+          print('STATE',c.get('state'))
+          p=c.get('playback') or {}
+          u=p.get('url')
+          if not u:
+              print('OFFLINE_OR_NO_PLAYBACK'); raise SystemExit(0)
+          master=get(u)
+          print('MASTER_VALID',master.startswith('#EXTM3U'))
+          children=[urllib.parse.urljoin(u,line) for line in master.splitlines() if line and not line.startswith('#')]
+          print('VARIANTS',len(children))
+          for child in children[:3]:
+              media=get(child)
+              print('MEDIA_PLAYLIST_VALID',media.startswith('#EXTM3U'),'SEGMENTS',media.count('#EXTINF'))
+          if shutil.which('ffprobe'):
+              result=subprocess.run(['ffprobe','-v','error','-rw_timeout','5000000','-analyzeduration','3000000','-probesize','3000000','-show_entries','stream=codec_name,codec_type,width,height','-of','json',u],timeout=25,capture_output=True,text=True)
+              print('FFPROBE_EXIT',result.returncode)
+              print(result.stdout)
+              if result.returncode: print('FFPROBE_FAILED')
+          else: print('FFPROBE_NOT_INSTALLED')
           PY
