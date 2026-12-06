@@ -66,6 +66,14 @@ import Foundation
       precondition(PlaybackStatus.recoverable(PlaybackFailure.http(code)), "Transient/CDN failures are not stream-ended evidence")
     }
     precondition(!PlaybackStatus.recoverable(PlaybackFailure.offline) && !PlaybackStatus.recoverable(PlaybackFailure.restricted))
+    let badURL = NSError(domain: NSURLErrorDomain, code: -1000, userInfo: [
+      NSURLErrorFailingURLErrorKey: URL(string: "https://media.linkers.ooo/live/master.m3u8?token=private")!,
+      NSUnderlyingErrorKey: NSError(domain: "kCFErrorDomainCFNetwork", code: -1000)
+    ])
+    let diagnostic = PlaybackStatus.failureDescription(badURL, stage: "Check playlist")
+    precondition(diagnostic.contains("Check playlist") && diagnostic.contains("NSURLErrorDomain -1000"))
+    precondition(diagnostic.contains("media.linkers.ooo") && diagnostic.contains("kCFErrorDomainCFNetwork -1000"))
+    precondition(!diagnostic.contains("token=private"))
     precondition(!PlaybackStatus.recoverable(CancellationError()))
     precondition(PlaybackStatus.recovering.error == nil && PlaybackStatus.buffering.error == nil)
     precondition(PlaybackStatus.ended.error == "This stream has ended.")
