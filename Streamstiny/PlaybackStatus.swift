@@ -11,6 +11,14 @@ enum PlaybackStatus: Equatable {
     default: return nil
     }
   }
+  static func failureDescription(_ error: Error, stage: String) -> String {
+    let details = error as NSError
+    let host = (details.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host
+    let underlying = details.userInfo[NSUnderlyingErrorKey] as? NSError
+    return "\(stage): \(error.localizedDescription) [\(details.domain) \(details.code)"
+      + (host.map { ", \($0)" } ?? "")
+      + (underlying.map { "; \($0.domain) \($0.code)" } ?? "") + "]"
+  }
   static func retryDelay(attempt: Int) -> Double? {
     guard (0..<3).contains(attempt) else { return nil }
     return pow(2, Double(attempt))
