@@ -38,6 +38,7 @@ actor PlaybackResolver {
   private let session: URLSession
   private lazy var youtube = YouTubeResolver(session: session)
   private lazy var twitch = TwitchResolver(session: session)
+  private lazy var linkersViewer = UUID().uuidString.lowercased()
   init(configuration config: URLSessionConfiguration = .ephemeral) {
     config.timeoutIntervalForRequest = 20
     config.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
@@ -128,6 +129,24 @@ actor PlaybackResolver {
       let json = try await object("https://kick.com/api/v2/channels/\(source.key)")
       guard json["livestream"] is [String: Any] else { throw PlaybackFailure.offline }
       return try media(json["playback_url"] as? String)
+    case .linkers:
+      var endpoint = URLComponents(string: "https://linkers.ooo/streaming/api/v1/bootstrap")!
+      endpoint.queryItems = [URLQueryItem(name: "channel", value: source.key),
+        URLQueryItem(name: "viewer", value: linkersViewer)]
+      let json = try await object(endpoint.url!.absoluteString, headers: ["Accept": "application/json"])
+      try Task.checkCancellation()
+      guard let channel = json["channel"] as? [String: Any] else {
+        if json["channel"] is NSNull { throw PlaybackFailure.offline }
+        throw PlaybackFailure.unavailable
+      }
+      guard let state = channel["state"] as? String else { throw PlaybackFailure.unavailable }
+      if state == "offline" { throw PlaybackFailure.offline }
+      guard ["live", "starting", "reconnecting"].contains(state),
+        let playback = channel["playback"] as? [String: Any],
+        let address = playback["url"] as? String, let url = URL(string: address),
+        url.host?.lowercased() == "media.linkers.ooo", url.pathExtension.lowercased() == "m3u8"
+      else { throw PlaybackFailure.unavailable }
+      return try media(address)
     case .angelthump:
       let data = try await fetch("https://api.angelthump.com/v3/streams?username=\(source.key)")
       guard let streams = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw PlaybackFailure.unavailable }

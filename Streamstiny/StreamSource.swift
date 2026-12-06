@@ -7,6 +7,7 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
     case kick = "Kick"
     case rumble = "Rumble"
     case angelthump = "AngelThump"
+    case linkers = "Linkers"
     case vimeo = "Vimeo"
     case facebook = "Facebook"
     case direct = "Direct video"
@@ -24,7 +25,7 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
       values.merge([
         "twitch.tv": .twitch, "kick.com": .kick, "angelthump.com": .angelthump,
         "youtube.com": .youtube, "youtu.be": .youtube, "vimeo.com": .vimeo,
-        "rumble.com": .rumble, "facebook.com": .facebook,
+        "rumble.com": .rumble, "facebook.com": .facebook, "linkers.ooo": .linkers,
       ]) { _, alias in alias }
       return values
     }()
@@ -39,7 +40,7 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
   }
   func matches(_ other: StreamSource?) -> Bool {
     guard let other, provider == other.provider else { return false }
-    if provider == .twitch || provider == .kick { return key.caseInsensitiveCompare(other.key) == .orderedSame }
+    if provider == .twitch || provider == .kick || provider == .linkers { return key.caseInsensitiveCompare(other.key) == .orderedSame }
     return key == other.key
   }
 
@@ -63,6 +64,10 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
     case .kick: return URL(string: "https://kick.com/\(key)")
     case .rumble: return URL(string: "https://rumble.com/embed/\(key)/")
     case .angelthump: return URL(string: "https://angelthump.com/\(key)")
+    case .linkers:
+      var url = URLComponents(string: "https://linkers.ooo/streaming")!
+      url.queryItems = [URLQueryItem(name: "channel", value: key)]
+      return url.url
     case .vimeo: return URL(string: "https://vimeo.com/\(key)")
     case .facebook: return URL(string: "https://www.facebook.com/\(key)")
     case .direct: return URL(string: key)
@@ -120,6 +125,13 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
         case "angelthump.com", "www.angelthump.com", "player.angelthump.com":
           chosen = .angelthump
           key = query.first(where: { $0.name == "channel" })?.value ?? path.first ?? ""
+        case "linkers.ooo", "www.linkers.ooo":
+          chosen = .linkers
+          if path == ["streaming"] {
+            key = query.first(where: { $0.name == "channel" })?.value ?? ""
+          } else if path.count == 4, Array(path.prefix(3)) == ["streaming", "embed", "player"] {
+            key = path[3]
+          } else { throw SourceError.invalid }
         case "rumble.com", "www.rumble.com":
           guard path.count >= 2, path[0] == "embed" else { throw SourceError.rumbleEmbed }
           chosen = .rumble

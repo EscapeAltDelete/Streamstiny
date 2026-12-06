@@ -108,6 +108,40 @@ enum PlaybackResolverTests {
       preconditionFailure("Failed playlist fetches must remain retryable errors")
     } catch PlaybackFailure.unavailable {}
 
+    let linkers = StreamSource(provider: .linkers, key: "ozma")
+    let bootstrap = "linkers.ooo/streaming/api/v1/bootstrap"
+    let linkersURL = "https://media.linkers.ooo/live/channel/generation/master.m3u8"
+    for state in ["live", "reconnecting", "starting"] {
+      let body = #"{"channel":{"state":"\#(state)","playback":{"url":"\#(linkersURL)","protocol":"hls","generationId":"generation"}}}"#
+      PlaybackProtocol.prepare([bootstrap: (200, body), "media.linkers.ooo/live/channel/generation/master.m3u8": (200, master)])
+      let media = try await resolver.resolve(linkers)
+      precondition(media.url.absoluteString == linkersURL && PlaybackProtocol.count == 1)
+      let variants = try await resolver.variants(at: media.url)
+      precondition(variants.count == 1 && variants[0].url.host == "media.linkers.ooo" && PlaybackProtocol.count == 2)
+    }
+    for body in [#"{"channel":null}"#, #"{"channel":{"state":"offline","playback":null}}"#] {
+      PlaybackProtocol.prepare([bootstrap: (200, body)])
+      do { _ = try await resolver.resolve(linkers); preconditionFailure("Offline Linkers channel") }
+      catch PlaybackFailure.offline {}
+      precondition(PlaybackProtocol.count == 1)
+    }
+    for body in [#"{"channel":{"state":"starting","playback":null}}"#,
+      #"{"channel":{"state":"reconnecting","playback":null}}"#,
+      #"{"channel":{"state":"live","playback":{"url":"https://media.linkers.ooo.evil.example/master.m3u8"}}}"#,
+      #"{"channel":{"state":"live","playback":{"url":"http://media.linkers.ooo/master.m3u8"}}}"#,
+      #"{"channel":{"state":"live","playback":{"url":"https://user:password@media.linkers.ooo/master.m3u8"}}}"#,
+      #"{"channel":{"state":"live","playback":{"url":"https://media.linkers.ooo/not-a-playlist"}}}"#,
+      #"{"error":"unavailable"}"#] {
+      PlaybackProtocol.prepare([bootstrap: (200, body)])
+      do { _ = try await resolver.resolve(linkers); preconditionFailure("Unplayable Linkers response") }
+      catch PlaybackFailure.unavailable {}
+      precondition(PlaybackProtocol.count == 1)
+    }
+    PlaybackProtocol.prepare([bootstrap: (503, "")])
+    do { _ = try await resolver.resolve(linkers); preconditionFailure("Linkers HTTP failure must propagate") }
+    catch PlaybackFailure.http(let status) { precondition(status == 503) }
+    print("Passed Linkers HLS resolution, quality discovery, offline, recovery, and media URL validation regressions")
+
     let metadata: [(StreamSource.Provider, String, String, String, Int)] = [
       (.kick, "channel", "kick.com/api/v2/channels/channel", #"{"livestream":{},"playback_url":"https://video.example/master.m3u8"}"#, 1),
       (.angelthump, "channel", "api.angelthump.com/v3/streams", #"[{"type":"live","user":{}}]"#, 2),
