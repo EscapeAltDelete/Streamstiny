@@ -116,8 +116,10 @@ import SwiftUI
       playlistGateway?.stop()
       playlistGateway = nil
     }
+    var stage = "Resolve source"
     do {
       let media = try await resolver.resolve(source)
+      stage = "Check playlist"
       if verifyEnd, source.provider == .direct,
         try await resolver.ended(at: media.url, headers: media.headers) {
         guard version == generation, !Task.isCancelled else { return }
@@ -157,8 +159,10 @@ import SwiftUI
         }
         guard version == generation, !Task.isCancelled else { return }
       }
+      stage = "Configure audio"
       try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
       try AVAudioSession.sharedInstance().setActive(true)
+      stage = "Start playlist gateway"
       var gateway: PlaylistGateway?
       if source.provider == .twitch || source.provider == .kick,
         HLSLowLatency.enabled(for: source.provider) || (source.provider == .twitch && UserDefaults.standard.bool(forKey: "twitchAdBlocking")) {
@@ -184,10 +188,11 @@ import SwiftUI
     } catch {
       guard version == generation else { return }
       guard !Task.isCancelled else { status = .paused; return }
+      let message = PlaybackStatus.failureDescription(error, stage: stage)
       if PlaybackStatus.recoverable(error) {
-        status = .unavailable(error.localizedDescription)
+        status = .unavailable(message)
         recoverFailure(verifyEnd: verifyEnd)
-      } else { status = .failed(error.localizedDescription); hls?.pause(); stopNetworkMonitor() }
+      } else { status = .failed(message); hls?.pause(); stopNetworkMonitor() }
     }
   }
   static func playbackURL(master: URL, variant: HLSVariant?, edgeURL: URL?) -> URL {
@@ -414,6 +419,11 @@ import SwiftUI
     updateNowPlaying()
   }
 
+  private var recoveryMessage: String {
+    status.error ?? hls?.error.map { PlaybackStatus.failureDescription($0, stage: "Native playback") }
+      ?? "Video playback is temporarily unavailable after refreshing its source. Retry to reconnect."
+  }
+
   private func recoverFailure(verifyEnd: Bool = false) {
     guard retry == nil, !loading, !switching, wantsPlayback, !Task.isCancelled else { return }
     healthySince = nil
@@ -436,7 +446,7 @@ import SwiftUI
       return
     }
     guard PlaybackStatus.retryDelay(attempt: failures) != nil, let source else {
-      status = .unavailable("Video playback is temporarily unavailable after refreshing its source. Retry to reconnect.")
+      status = .unavailable(recoveryMessage)
       clearBitrate()
       hls?.pause()
       return
@@ -459,7 +469,7 @@ import SwiftUI
         if pipelineFailed { continue }
         return
       }
-      if status.error == nil { status = .unavailable("Video playback is temporarily unavailable after refreshing its source. Retry to reconnect.") }
+      if status.error == nil { status = .unavailable(recoveryMessage) }
       clearBitrate()
       hls?.pause()
     }
