@@ -1,4 +1,4 @@
-name: Reproduce Linkers native network path
+name: Reproduce Linkers on iOS Simulator
 on:
   push:
     branches: [diagnostics/linkers-player]
@@ -8,58 +8,80 @@ permissions:
 jobs:
   native:
     runs-on: macos-15
-    timeout-minutes: 8
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      CHAT_INCLUDE_PLAYER: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: 564d598b5a12c45dd185dad1f80f8567ded5aef2
           persist-credentials: false
-      - name: Run exact Swift resolver against real public endpoint
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/Streamstiny/xcodegen.zip
+          key: xcodegen-macos-2.44.1-a2e905fb68446e9b
+      - name: Create native playback test
         run: |
-          cat > /tmp/LinkersProbe.swift <<'SWIFT'
-          import Foundation
-          @main struct Probe {
-            static func main() async {
-              let source = try! StreamSource.parse("https://www.destiny.gg/bigscreen#linkers/ozma")
-              print("SOURCE", source)
-              let resolver = PlaybackResolver()
-              do {
-                let media = try await resolver.resolve(source)
-                print("RESOLVED", media.url)
-                let variants = try await resolver.variants(at: media.url)
-                print("VARIANTS", variants)
-                for url in [media.url] + variants.map(\.url) {
-                  var req = URLRequest(url: url)
-                  req.setValue("Streamstiny/0.0.26", forHTTPHeaderField: "User-Agent")
-                  let (data, response) = try await URLSession.shared.data(for: req)
-                  let text = String(decoding: data, as: UTF8.self)
-                  print("PLAYLIST", (response as? HTTPURLResponse)?.statusCode ?? 0, text)
-                  if let line = text.split(separator: "\n").last(where: { !$0.hasPrefix("#") }), let segment = URL(string: String(line), relativeTo: url)?.absoluteURL, segment.pathExtension != "m3u8" {
-                    let (data, r) = try await URLSession.shared.data(from: segment)
-                    print("SEGMENT", (r as? HTTPURLResponse)?.statusCode ?? 0, data.count)
-                  }
-                }
-              } catch { print("FAILURE", String(reflecting: error), error as NSError) }
+          set -euo pipefail
+          archive="$HOME/Library/Caches/Streamstiny/xcodegen.zip"
+          mkdir -p "$(dirname "$archive")"
+          if [ ! -f "$archive" ]; then curl --fail --location --retry 2 https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o "$archive"; fi
+          echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  '"$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/xcodegen"
+          cat >> Benchmarks/Chat/PlayerAcceptanceTests.swift <<'SWIFT'
+          extension PlayerAcceptanceTests {
+            func testLinkersNativeLivePlayback() async throws {
+              let source = try StreamSource.parse("https://www.destiny.gg/bigscreen#linkers/ozma")
+              let media: PlaybackMedia
+              do { media = try await PlaybackResolver().resolve(source) }
+              catch { XCTFail("BOOTSTRAP_ERROR \(error as NSError)"); return }
+              print("LINKERS_BOOTSTRAP_OK", media.url)
+              let playback = NativePlayback()
+              defer { playback.stop() }
+              let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
+              let controls = PlaybackControls()
+              defer { controls.cancel() }
+              let library = StreamLibrary()
+              let host = UIHostingController(rootView: PlayerView(source: source, doubleTapEnabled: false, playback: playback, controls: controls, library: library, addStream: {}, toggleChat: {}).environment(\.scenePhase, .active))
+              window.rootViewController = host; window.makeKeyAndVisible(); host.view.layoutIfNeeded()
+              defer { window.rootViewController = UIViewController() }
+              await playback.load(source)
+              for _ in 0..<300 {
+                if playback.playing || playback.error != nil { break }
+                try await Task.sleep(for: .milliseconds(200))
+              }
+              print("LINKERS_NATIVE", playback.status, playback.resolution, "engine error", String(describing: playback.hls?.error as NSError?))
+              XCTAssertTrue(playback.playing, playback.error ?? String(describing: playback.hls?.error))
+              XCTAssertFalse(playback.resolution.isEmpty)
+              XCTAssertTrue(playback.hls?.engine.isReadyToPlay == true)
             }
           }
           SWIFT
-          # Reuse the production resolver and test-only guest account stubs.
-          sed -n '1,15p' Tests/PlaybackResolverTests.swift > /tmp/LinkersGuest.swift
-          xcrun swiftc -swift-version 5 -parse-as-library Streamstiny/{StreamSource,HLSPlaylist,TwitchAdPlaylist,PlaybackResolver,TwitchResolver,YouTubeResolver}.swift /tmp/LinkersGuest.swift /tmp/LinkersProbe.swift -o /tmp/linkers-probe
-          /tmp/linkers-probe
-      - name: Inspect exact requests and manifest
+          python3 scripts/prepare_chat_benchmark.py
+          "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate --spec build/chat-benchmark/project.yml
+      - name: Prepare simulator
         run: |
-          python3 - <<'PY'
-          import urllib.request,json,uuid,urllib.parse
-          base='https://linkers.ooo/streaming/api/v1/bootstrap'
-          for ua in ['Streamstiny/dev','Streamstiny/0.0.26','Mozilla/5.0']:
-              try:
-                  u=base+'?'+urllib.parse.urlencode({'channel':'ozma','viewer':str(uuid.uuid4())})
-                  with urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':ua,'Accept':'application/json'}),timeout=10) as r:
-                      c=json.load(r)['channel']
-                  print('UA',ua,'STATE',c['state'],'PLAYBACK',c['playback'])
-                  if c['playback']:
-                      with urllib.request.urlopen(urllib.request.Request(c['playback']['url'],headers={'User-Agent':ua}),timeout=10) as r:
-                          print('MASTER',r.status,r.read().decode())
-              except Exception as e: print('ERROR',ua,repr(e))
-          PY
+          set -euo pipefail
+          xcrun simctl list runtimes
+          runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and "iOS" in r["name"]]; print(next((r["identifier"] for r in r if r["version"]=="17.0"),next((r["identifier"] for r in r if r["version"]=="18.5"),"")))')
+          if [ -z "$runtime" ]; then xcodebuild -downloadPlatform iOS -buildVersion 18.5; runtime=com.apple.CoreSimulator.SimRuntime.iOS-18-5; fi
+          echo "RUNTIME $runtime"
+          device=$(xcrun simctl create 'Linkers test' com.apple.CoreSimulator.SimDeviceType.iPhone-15 "$runtime")
+          echo "SIMULATOR_UDID=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          if [ "$runtime" = com.apple.CoreSimulator.SimRuntime.iOS-18-5 ]; then
+            swift_libraries=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys,pathlib; r=next(r for r in json.load(sys.stdin)["runtimes"] if r["version"]=="18.5"); print(pathlib.Path(r["bundlePath"])/"Contents/Resources/RuntimeRoot/System/Cryptexes/OS/usr/lib/swift")')
+            if test -f "$swift_libraries/libswiftWebKit.dylib"; then
+              CHAT_SIMULATOR_SWIFT_LIBRARIES="$swift_libraries" python3 scripts/prepare_chat_benchmark.py
+              "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate --spec build/chat-benchmark/project.yml
+            fi
+          fi
+      - name: Build and test original pinned playback engine
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies -project build/chat-benchmark/ChatBenchmark.xcodeproj -scheme ChatBenchmark -destination 'generic/platform=iOS Simulator' -clonedSourcePackagesDirPath build/SourcePackages > build/player-dependencies.log 2>&1 || { tail -n 80 build/player-dependencies.log; exit 1; }
+          python3 scripts/patch_playback.py
+          xcodebuild test -project build/chat-benchmark/ChatBenchmark.xcodeproj -scheme ChatBenchmark -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -parallel-testing-enabled NO -clonedSourcePackagesDirPath build/SourcePackages -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 -derivedDataPath build/chat-derived -only-testing:ChatBenchmarkTests/PlayerAcceptanceTests/testLinkersNativeLivePlayback > build/linkers.log 2>&1 || { tail -n 160 build/linkers.log; exit 1; }
+          grep -E 'LINKERS_|Test Case|TEST SUCCEEDED' build/linkers.log
