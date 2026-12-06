@@ -8,6 +8,10 @@ import Foundation
       ("https://player.twitch.tv/?channel=channel", .twitch, "channel"),
       ("https://kick.com/channel", .kick, "channel"),
       ("https://angelthump.com/channel", .angelthump, "channel"),
+      ("https://www.destiny.gg/bigscreen#linkers/ozma", .linkers, "ozma"),
+      ("#linkers/ozma", .linkers, "ozma"),
+      ("https://linkers.ooo/streaming?channel=ozma", .linkers, "ozma"),
+      ("https://linkers.ooo/streaming/embed/player/ozma?autoplay=1", .linkers, "ozma"),
       ("https://www.youtube.com/@channel/live", .youtube, "@channel"),
       ("https://www.youtube.com/watch?v=live-id", .youtube, "live-id"),
       ("https://rumble.com/embed/id/", .rumble, "id"),
@@ -19,6 +23,16 @@ import Foundation
       precondition(source.provider == provider && source.key == key)
       let decoded = try JSONDecoder().decode(StreamSource.self, from: JSONEncoder().encode(source))
       precondition(decoded == source)
+    }
+    let linkers = try StreamSource.parse("ozma", provider: .linkers)
+    precondition(linkers.id == "linkers:ozma" && linkers.matches(StreamSource(provider: .linkers, key: "Ozma")))
+    let roundTrip = try StreamSource.parse(linkers.pageURL!.absoluteString)
+    precondition(roundTrip == linkers)
+    for invalid in ["https://linkers.ooo/", "https://linkers.ooo/streaming",
+      "https://linkers.ooo/streaming/embed/player/ozma/extra", "https://linkers.ooo/streaming?channel=../ozma",
+      "https://linkers.ooo.evil.example/streaming?channel=ozma"] {
+      do { _ = try StreamSource.parse(invalid); preconditionFailure("Invalid Linkers channel") }
+      catch SourceError.invalid {}
     }
     let base = URL(string: "https://video.example/master.m3u8")!
     let mixed = """
