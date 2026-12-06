@@ -1,0 +1,40 @@
+name: Check Linkers reachability
+on:
+  push:
+    branches: [diagnostics/linkers-player]
+    paths: [.github/workflows/check-linkers-reachability.yml]
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check public DNS and stream
+        run: |
+          for host in linkers.ooo media.linkers.ooo; do
+            echo "DNS $host"
+            for type in A AAAA; do
+              dig +time=3 +tries=1 +short "$host" "$type"
+              dig +time=3 +tries=1 +short @1.1.1.1 "$host" "$type"
+            done
+          done
+          python3 - <<'PY'
+          import urllib.request,json,uuid,urllib.parse
+          def get(url):
+              with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'*/*'}),timeout=10) as r:
+                  data=r.read(10000000)
+                  print('HTTP',r.status,urllib.parse.urlsplit(url).hostname,urllib.parse.urlsplit(url).path,len(data),flush=True)
+                  return data
+          get('https://linkers.ooo/streaming/embed/player/ozma?autoplay=1')
+          c=json.loads(get('https://linkers.ooo/streaming/api/v1/bootstrap?'+urllib.parse.urlencode({'channel':'ozma','viewer':str(uuid.uuid4())})))['channel']
+          print('STATE',c.get('state') if c else None,flush=True)
+          if c and c.get('playback'):
+              url=c['playback']['url']
+              master=get(url).decode()
+              child=urllib.parse.urljoin(url,next(x for x in master.splitlines() if x and not x.startswith('#')))
+              media=get(child).decode()
+              print('SEGMENTS',media.count('#EXTINF'),flush=True)
+              segment=urllib.parse.urljoin(child,next(x for x in media.splitlines() if x and not x.startswith('#')))
+              get(segment)
+          PY
