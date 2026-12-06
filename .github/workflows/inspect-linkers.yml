@@ -1,4 +1,4 @@
-name: Inspect public Linkers player
+name: Reproduce Linkers native network path
 on:
   push:
     branches: [diagnostics/linkers-player]
@@ -6,42 +6,59 @@ on:
 permissions:
   contents: read
 jobs:
-  inspect:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  native:
+    runs-on: macos-15
+    timeout-minutes: 8
     steps:
-      - name: Inspect public player and scripts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 564d598b5a12c45dd185dad1f80f8567ded5aef2
+          persist-credentials: false
+      - name: Run exact Swift resolver against real public endpoint
         run: |
+          cat > /tmp/LinkersProbe.swift <<'SWIFT'
+          import Foundation
+          @main struct Probe {
+            static func main() async {
+              let source = try! StreamSource.parse("https://www.destiny.gg/bigscreen#linkers/ozma")
+              print("SOURCE", source)
+              let resolver = PlaybackResolver()
+              do {
+                let media = try await resolver.resolve(source)
+                print("RESOLVED", media.url)
+                let variants = try await resolver.variants(at: media.url)
+                print("VARIANTS", variants)
+                for url in [media.url] + variants.map(\.url) {
+                  var req = URLRequest(url: url)
+                  req.setValue("Streamstiny/0.0.26", forHTTPHeaderField: "User-Agent")
+                  let (data, response) = try await URLSession.shared.data(for: req)
+                  let text = String(decoding: data, as: UTF8.self)
+                  print("PLAYLIST", (response as? HTTPURLResponse)?.statusCode ?? 0, text)
+                  if let line = text.split(separator: "\n").last(where: { !$0.hasPrefix("#") }), let segment = URL(string: String(line), relativeTo: url)?.absoluteURL, segment.pathExtension != "m3u8" {
+                    let (data, r) = try await URLSession.shared.data(from: segment)
+                    print("SEGMENT", (r as? HTTPURLResponse)?.statusCode ?? 0, data.count)
+                  }
+                }
+              } catch { print("FAILURE", String(reflecting: error), error as NSError) }
+            }
+          }
+          SWIFT
+          # Reuse the production resolver and test-only guest account stubs.
+          sed -n '1,15p' Tests/PlaybackResolverTests.swift > /tmp/LinkersGuest.swift
+          xcrun swiftc -swift-version 5 -parse-as-library Streamstiny/{StreamSource,HLSPlaylist,TwitchAdPlaylist,PlaybackResolver,TwitchResolver,YouTubeResolver}.swift /tmp/LinkersGuest.swift /tmp/LinkersProbe.swift -o /tmp/linkers-probe
+          /tmp/linkers-probe
+      - name: Test real media with FFmpeg
+        run: |
+          if ! command -v ffprobe >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg; fi
           python3 - <<'PY'
-          import urllib.request, urllib.parse, re
-          def get(url):
-              try:
-                  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=15) as r:
-                      data=r.read(3_000_000).decode('utf-8','replace')
-                      print('HTTP',r.status,r.url,len(data))
-                      return data
-              except Exception as e: print('HTTP',url,str(e)); return ''
-          import json, uuid, subprocess, shutil
-          base='https://linkers.ooo'
-          query=urllib.parse.urlencode({'viewer':str(uuid.uuid4()),'channel':'ozma'})
-          data=json.loads(get(base+'/streaming/api/v1/bootstrap?'+query))
-          c=data.get('channel') or {}
-          print('STATE',c.get('state'))
-          p=c.get('playback') or {}
-          u=p.get('url')
-          if not u:
-              print('OFFLINE_OR_NO_PLAYBACK'); raise SystemExit(0)
-          master=get(u)
-          print('MASTER_VALID',master.startswith('#EXTM3U'))
-          children=[urllib.parse.urljoin(u,line) for line in master.splitlines() if line and not line.startswith('#')]
-          print('VARIANTS',len(children))
-          for child in children[:3]:
-              media=get(child)
-              print('MEDIA_PLAYLIST_VALID',media.startswith('#EXTM3U'),'SEGMENTS',media.count('#EXTINF'))
-          if shutil.which('ffprobe'):
-              result=subprocess.run(['ffprobe','-v','error','-rw_timeout','5000000','-analyzeduration','3000000','-probesize','3000000','-show_entries','stream=codec_name,codec_type,width,height','-of','json',u],timeout=25,capture_output=True,text=True)
-              print('FFPROBE_EXIT',result.returncode)
-              print(result.stdout)
-              if result.returncode: print('FFPROBE_FAILED')
-          else: print('FFPROBE_NOT_INSTALLED')
+          import urllib.request, json, uuid, subprocess, urllib.parse
+          u='https://linkers.ooo/streaming/api/v1/bootstrap?'+urllib.parse.urlencode({'channel':'ozma','viewer':str(uuid.uuid4())})
+          r=urllib.request.Request(u,headers={'User-Agent':'Streamstiny/0.0.26','Accept':'application/json'})
+          with urllib.request.urlopen(r,timeout=20) as f: c=json.load(f)['channel']
+          print('STATE',c['state'],flush=True)
+          if c.get('playback'):
+              url=c['playback']['url']
+              print('PROBE',url,flush=True)
+              p=subprocess.run(['ffprobe','-v','debug','-user_agent','Streamstiny/0.0.26','-rw_timeout','5000000','-analyzeduration','3000000','-probesize','3000000','-show_entries','stream=codec_name,codec_type,width,height','-of','json',url],timeout=30,capture_output=True,text=True)
+              print('FFPROBE',p.returncode,p.stdout,p.stderr[-10000:])
           PY
