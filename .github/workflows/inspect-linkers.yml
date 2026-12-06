@@ -1,0 +1,38 @@
+name: Inspect public Linkers player
+on:
+  push:
+    branches: [diagnostics/linkers-player]
+    paths: [.github/workflows/inspect-linkers.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect public player and scripts
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.parse, re
+          def get(url):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=15) as r:
+                      data=r.read(3_000_000).decode('utf-8','replace')
+                      print('HTTP',r.status,r.url,len(data))
+                      return data
+              except Exception as e: print('HTTP',url,str(e)); return ''
+          seen=set()
+          for url in ['https://linkers.ooo/','https://linkers.ooo/settings/streaming','https://linkers.ooo/ozma','https://linkers.ooo/embed/ozma','https://linkers.ooo/watch/ozma','https://www.destiny.gg/bigscreen']:
+              html=get(url)
+              print('PAGE',url,html[:1500])
+              for src in re.findall(r'<script[^>]+src=["\']([^"\']+)',html):
+                  address=urllib.parse.urljoin(url,src)
+                  if address in seen or urllib.parse.urlparse(address).hostname not in ['linkers.ooo','www.linkers.ooo','www.destiny.gg','destiny.gg','cdn.destiny.gg']: continue
+                  seen.add(address)
+                  js=get(address)
+                  if not js: continue
+                  print('SCRIPT',address)
+                  matches=list(re.finditer(r'linkers\.ooo|\.m3u8|/api/[^"\'\x60\s]+|webrtc|whep|/embed/|/watch/|/live/',js,re.I))
+                  for m in matches[:100]:
+                      print(js[max(0,m.start()-120):m.end()+160].replace('\n',' ')[:380])
+          PY
