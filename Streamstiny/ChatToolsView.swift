@@ -184,14 +184,16 @@ struct ChatCompletionBar: View {
   let account: ChatUser?
   private var token: String { draft.last?.isWhitespace == true ? "" : String(draft.split(whereSeparator: { $0.isWhitespace }).last ?? "") }
   private var suggestions: [String] {
+    let token = self.token
     guard token.count >= 2 else { return [] }
-    let needle = token.hasPrefix("@") ? String(token.dropFirst()) : token
+    let mention = token.hasPrefix("@")
+    let needle = (mention ? String(token.dropFirst()) : token).lowercased()
     if token.hasPrefix("/") {
       return ["/help", "/me", "/w", "/ignore", "/unignore", "/highlight", "/poll", "/spoll", "/showpoll", "/stalk", "/mentions", "/pin"]
-        .filter { $0.hasPrefix(token.lowercased()) }
+        .filter { $0.hasPrefix(needle) }
     }
-    let names = users.values.filter { $0.nick.lowercased().hasPrefix(needle.lowercased()) }.map { (token.hasPrefix("@") ? "@" : "") + $0.nick }
-    return Array((names + emotes.catalog.keys.filter { emotes.canUse($0, user: account) && $0.lowercased().hasPrefix(needle.lowercased()) }).sorted().prefix(8))
+    let names = users.values.filter { $0.nick.lowercased().hasPrefix(needle) }.map { (mention ? "@" : "") + $0.nick }
+    return Array((names + emotes.catalog.keys.filter { $0.lowercased().hasPrefix(needle) && emotes.canUse($0, user: account) }).sorted().prefix(8))
   }
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {

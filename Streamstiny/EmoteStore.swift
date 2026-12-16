@@ -44,8 +44,9 @@ import OSLog
   func canUse(_ word: String, user: ChatUser?) -> Bool { requirements[word]?.allows(user) == true }
 
   func combining(_ messages: [ChatMessage]) -> [ChatMessage] {
-    if UserDefaults.standard.bool(forKey: "disableEmoteCombos") { return messages }
+    if requirements.isEmpty || UserDefaults.standard.bool(forKey: "disableEmoteCombos") { return messages }
     var result: [ChatMessage] = []
+    result.reserveCapacity(messages.count)
     for message in messages {
       let word = message.text.hasPrefix("/me ") ? String(message.text.dropFirst(4)) : message.text
       guard message.kind == "MSG", !message.whisper, !message.removed, canUse(word, user: message.user) else {

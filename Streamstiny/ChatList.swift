@@ -29,6 +29,7 @@ struct ChatList: UIViewRepresentable {
     private var inputs: [String: Input] = [:]
     private var renderContext: RenderContext?
     private var ids: [String] = []
+    private var updateRevision = 0
     private var sending = false
     private var pending = false
     private var revealed: Set<String> = []
@@ -99,12 +100,24 @@ struct ChatList: UIViewRepresentable {
         chatRevision: parent.chat?.renderingRevision, chat: parent.chat.map(ObjectIdentifier.init),
         watchingFocus: parent.watchingFocus, mentionHighlight: !defaults.bool(forKey: "disableMentionHighlight"))
       let reuse = renderContext == context
-      renderContext = context
+      var payload = commonPayload(mode: "chat")
       var updates: [[String: Any]] = []
       let nextIDs = parent.messages.map(\.id)
-      let retained = Set(nextIDs)
-      revealed.formIntersection(retained)
-      for id in ids where !retained.contains(id) { inputs.removeValue(forKey: id) }
+      let order: ChatOrderChange = renderContext == nil ? .replace : .between(ids, nextIDs)
+      switch order {
+      case .unchanged:
+        break
+      case .replace:
+        let retained = Set(nextIDs)
+        revealed.formIntersection(retained)
+        for id in ids where !retained.contains(id) { inputs.removeValue(forKey: id) }
+        payload["ids"] = nextIDs
+      case .slide(let remove, let append):
+        for id in remove { inputs.removeValue(forKey: id); revealed.remove(id) }
+        payload["delta"] = ["count": ids.count, "tail": ids.last ?? "", "remove": remove, "append": append] as [String: Any]
+      }
+      ids = nextIDs
+      renderContext = context
       for message in parent.messages {
         // Existing rows need no derived work until their content or context changes.
         let isRevealed = revealed.contains(message.id)
@@ -120,13 +133,13 @@ struct ChatList: UIViewRepresentable {
           inputs[message.id] = input; updates.append(record)
         }
       }
-      var payload = commonPayload(mode: "chat")
+      updateRevision += 1
+      payload["revision"] = updateRevision
       payload["records"] = updates
       payload["fontSize"] = UIFontMetrics.default.scaledValue(for: CGFloat(parent.fontSize))
       if let scroll = webView?.scrollView {
         payload["interacting"] = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
       }
-      if ids != nextIDs { payload["ids"] = nextIDs; ids = nextIDs }
       sending = true
       call("update", arguments: ["payload": payload]) { [weak self] in
         guard let self else { return }
@@ -180,6 +193,11 @@ struct ChatList: UIViewRepresentable {
         "background": background, "combo": combo, "comboGroup": "x\(group)", "accessibility": "\(title): \(hidden ? "Message deleted" : message.text)"]
     }
     override func handle(_ request: [String: Any]) {
+      if request["action"] as? String == "resync" {
+        // Rebuild every record, even if the native inputs haven't changed.
+        inputs.removeAll(); renderContext = nil; refresh()
+        return
+      }
       if request["action"] as? String == "following", let following = request["value"] as? Bool, let button = bottomButton {
         let show = !following
         guard button.isUserInteractionEnabled != show else { return }

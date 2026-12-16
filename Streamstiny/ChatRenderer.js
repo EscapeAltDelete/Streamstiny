@@ -11,7 +11,7 @@
   let search = '', pickerSignature = '', profileSignature = '', following = true;
   let active = true, animations = true, anchor = null, holding = false;
   let holdTimer = 0, startPoint = null;
-  let recovery = 0, retryVersion = 0;
+  let recovery = 0, retryVersion = 0, chatRevision = 0;
   let rowWidth = window.innerWidth;
   let touching = false, wheelUntil = 0, retiredHeight = 0, retireTimer = 0;
   let scrollAnimation = 0, pendingPin = false;
@@ -349,13 +349,27 @@
   }
 
   function updateChat(data) {
+    // Native updates are serialized. Ask for a snapshot instead of applying
+    // a delta to a stale window (for example after a missed bridge call).
+    const delta = data.delta;
+    const snapshot = data.ids && data.records?.length === data.ids.length;
+    const missed = !snapshot && data.revision !== undefined && data.revision !== chatRevision + 1;
+    const supplied = delta && new Set((data.records || []).map(record => record.id));
+    const stale = delta && (records.size !== delta.count || content.lastElementChild?.dataset.message !== delta.tail ||
+      delta.remove.some(id => !records.has(id)) || delta.append.some(id => records.has(id) || !supplied.has(id)));
+    if (missed || stale) {
+      send({ action: 'resync' });
+      return;
+    }
     if (data.interacting) cancelScroll();
     const interacting = data.interacting || touching || scrollAnimation !== 0 || performance.now() < wheelUntil;
     const follow = (following || pendingPin) && !interacting;
     if (interacting) rememberAnchor();
     let saved = anchor;
     const desired = data.ids ? new Set(data.ids) : null;
-    const removed = [];
+    const dropped = delta ? new Set(delta.remove) : null;
+    const isRemoved = id => desired ? !desired.has(id) : dropped?.has(id);
+    const removed = delta ? delta.remove.map(id => records.get(id)) : [];
     if (desired) for (const [id, item] of records) if (!desired.has(id)) removed.push(item);
     // Keep removed offscreen row space during touch/inertial scrolling. Drop
     // their resources now and perform one offset correction after scrolling.
@@ -369,13 +383,13 @@
         if (!retireTimer && !touching) releaseRetiredRows();
       }
     }
-    if (saved && desired && !desired.has(saved.id)) {
+    if (saved && isRemoved(saved.id)) {
       const original = records.get(saved.id)?.node;
       let next = original;
-      while (next && !desired.has(next.dataset.message)) next = next.nextElementSibling;
+      while (next && isRemoved(next.dataset.message)) next = next.nextElementSibling;
       if (!next) {
         next = original?.previousElementSibling;
-        while (next && !desired.has(next.dataset.message)) next = next.previousElementSibling;
+        while (next && isRemoved(next.dataset.message)) next = next.previousElementSibling;
       }
       saved = next ? { id: next.dataset.message, top: next.getBoundingClientRect().top } : null;
     }
@@ -409,21 +423,26 @@
       const counter = (item.fragment || item.node).querySelector('.combo');
       if (counter) counter.textContent = record.combo > 1 ? record.combo + '× combo' : '';
     }
-    if (data.ids) {
+    if (data.ids || delta) {
       if (retiredHeight) content.style.paddingTop = retiredHeight + 'px';
       for (const item of removed) {
         rows.unobserve(item.node); forget(item.node); item.node.remove(); records.delete(item.node.dataset.message); stats.removed++;
       }
-      let cursor = content.firstElementChild;
-      for (const id of data.ids) {
-        const node = records.get(id)?.node;
-        if (!node) continue;
-        if (node !== cursor) content.insertBefore(node, cursor);
-        cursor = node.nextElementSibling;
+      if (delta) {
+        for (const id of delta.append) content.append(records.get(id).node);
+      } else {
+        let cursor = content.firstElementChild;
+        for (const id of data.ids) {
+          const node = records.get(id)?.node;
+          if (!node) continue;
+          if (node !== cursor) content.insertBefore(node, cursor);
+          cursor = node.nextElementSibling;
+        }
       }
     }
     if (!scrollAnimation) restoreAnchor(saved, follow);
     rememberAnchor();
+    if (data.revision !== undefined) chatRevision = data.revision;
   }
   function updatePicker() {
     const signature = JSON.stringify([manifestVersion, [...favorites].sort(), account.tier, account.patreonMember, account.privileged]);
