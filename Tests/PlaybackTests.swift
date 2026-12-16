@@ -60,6 +60,7 @@ import Foundation
     ChatImageFormatTests.run()
     TwitchPlaybackTests.run()
     LowLatencyTests.run()
+    PlaybackGestureTests.run()
     precondition([0, 1, 2].compactMap { PlaybackStatus.retryDelay(attempt: $0) } == [1, 2, 4])
     precondition(PlaybackStatus.retryDelay(attempt: 3) == nil && PlaybackStatus.retryDelay(attempt: -1) == nil)
     for code in [403, 404, 408, 429, 500, 502, 503, 504] {

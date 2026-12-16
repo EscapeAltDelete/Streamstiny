@@ -3,6 +3,55 @@ import SwiftUI
 import Vision
 @testable import ChatBenchmark
 
+// No provider or network access required: exercise the native player surface.
+@MainActor final class PlayerGestureTests: XCTestCase {
+  func testVideoSurface() throws {
+    let surface = VideoSurface(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+    let renderer = UIView()
+    surface.setRenderingView(renderer, sourceID: "one", videoSize: surface.bounds.size)
+    surface.configureAccessibility(resolution: "1280 × 720", chatEnabled: true)
+    let controls = PlaybackControls()
+    defer { controls.cancel() }
+    var chatToggles = 0
+    surface.tap = { count in controls.tap(count: count) { chatToggles += 1 } }
+
+    let gestures = try XCTUnwrap(surface.gestureRecognizers)
+    XCTAssertEqual(gestures.compactMap { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired }.sorted(), [1, 2])
+    XCTAssertTrue(gestures.contains { $0 is UIPinchGestureRecognizer })
+    XCTAssertTrue(gestures.contains { ($0 as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 1 })
+    XCTAssertTrue(gestures.contains { $0 is UILongPressGestureRecognizer })
+    XCTAssertTrue(surface.clipsToBounds)
+    XCTAssertTrue(surface.isMultipleTouchEnabled)
+
+    func perform(_ name: String) throws {
+      let action = try XCTUnwrap(surface.accessibilityCustomActions?.first { $0.name == name })
+      XCTAssertEqual(action.actionHandler?(action), true)
+    }
+    try perform("Toggle chat")
+    XCTAssertEqual(chatToggles, 1)
+    XCTAssertFalse(controls.visible)
+    try perform("Zoom in")
+    let picture = try XCTUnwrap(renderer.superview)
+    XCTAssertEqual(picture.transform.a, 2)
+    XCTAssertEqual(renderer.transform, .identity, "Zoom never changes the playback engine's own transform")
+    XCTAssertEqual(surface.transform, .identity)
+    XCTAssertEqual(surface.accessibilityValue, "1280 × 720, 200% zoom")
+    surface.setRenderingView(renderer, sourceID: "one", videoSize: surface.bounds.size)
+    XCTAssertEqual(picture.transform.a, 2, "A SwiftUI refresh must not reset zoom")
+    try perform("Zoom out")
+    XCTAssertEqual(picture.transform, .identity)
+    try perform("Zoom in")
+    surface.setRenderingView(renderer, sourceID: "two", videoSize: surface.bounds.size)
+    XCTAssertEqual(picture.transform, .identity, "A reused engine must start a new stream at fit")
+    XCTAssertFalse(controls.visible)
+    surface.configureAccessibility(resolution: "", chatEnabled: false)
+    XCTAssertFalse(surface.accessibilityCustomActions?.contains { $0.name == "Toggle chat" } == true)
+    XCTAssertTrue(surface.accessibilityActivate())
+    XCTAssertTrue(controls.visible)
+    XCTAssertEqual(chatToggles, 1)
+  }
+}
+
 @MainActor final class PlayerAcceptanceTests: XCTestCase {
   func testStreamBookmarksPersistWithoutPlayback() throws {
     let suite = "gg.streamstiny.bookmarks." + UUID().uuidString

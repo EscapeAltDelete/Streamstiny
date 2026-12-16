@@ -1,7 +1,7 @@
 import Foundation
 
 private final class ChatAssetProtocol: URLProtocol, @unchecked Sendable {
-  struct Reply { let status: Int; let data: Data; let delay: Double }
+  struct Reply { let status: Int; let data: Data; let delay: Double; var retryAfter: String? = nil }
   private static let lock = NSLock()
   private static var handler: @Sendable (URLRequest) -> Reply = { _ in Reply(status: 404, data: Data(), delay: 0) }
   private static var requests: [URLRequest] = []
@@ -26,8 +26,9 @@ private final class ChatAssetProtocol: URLProtocol, @unchecked Sendable {
     }
     let item = DispatchWorkItem { [weak self] in
       guard let self, markFinished() else { return }
-      let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil,
-        headerFields: ["Content-Type": "application/octet-stream", "Cache-Control": "no-store"])!
+      var headers = ["Content-Type": "application/octet-stream", "Cache-Control": "no-store"]
+      headers["Retry-After"] = reply.retryAfter
+      let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil, headerFields: headers)!
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       client?.urlProtocol(self, didLoad: reply.data)
       client?.urlProtocolDidFinishLoading(self)
@@ -47,6 +48,62 @@ private final class ChatAssetProtocol: URLProtocol, @unchecked Sendable {
 }
 
 enum ChatAssetsTests {
+  @MainActor private static func checkBackoff(_ session: URLSessionConfiguration) async throws {
+    let now = ContinuousClock().now
+    let later = now.advanced(by: .seconds(15))
+    let sooner = now.advanced(by: .milliseconds(500))
+    let slow = URL(string: "https://slow.invalid/one")!
+    let sibling = URL(string: "https://slow.invalid/two")!
+    let delayed = URL(string: "https://cdn.invalid/three")!
+    let ready = URL(string: "https://cdn.invalid/four")!
+    var queue = AssetDownloadQueue(limit: 2)
+    queue.enqueue(slow, notBefore: sooner)
+    queue.throttle(slow, until: later)
+    queue.throttle(slow, until: sooner) // An overlapping response cannot shorten a host limit.
+    queue.enqueue(sibling)
+    queue.enqueue(delayed, notBefore: sooner)
+    queue.enqueue(ready)
+    precondition(queue.ready(at: now) == [ready] && queue.nextWake == sooner)
+    precondition(queue.ready(at: sooner) == [delayed] && queue.nextWake == nil)
+    queue.remove(ready)
+    queue.remove(slow)
+    precondition(queue.ready(at: sooner).isEmpty && queue.nextWake == later)
+    precondition(queue.ready(at: later) == [sibling] && queue.active.count == 2)
+
+    // Use four distinct throttled origins. A fifth healthy request must finish
+    // while all retries are still pending. Never wait out the actual 15s delay.
+    let loader = ChatAssetLoader(configuration: session)
+    ChatAssetProtocol.prepare { request in
+      if request.url == ready { return .init(status: 200, data: Data([77]), delay: 0) }
+      return .init(status: 429, data: Data(), delay: 0, retryAfter: "15")
+    }
+    let urls = [slow] + (1...3).map { URL(string: "https://slow\($0).invalid/image")! }
+    let blocked = urls.map { url in Task { try await loader.resource(url) } }
+    for _ in 0..<200 {
+      let sample = await loader.metrics
+      if sample.retriesScheduled == 4 { break }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let waiting = await loader.metrics
+    precondition(waiting.retriesScheduled == 4 && waiting.requests == 4)
+    let extra = [slow, sibling].map { url in Task { try await loader.resource(url) } }
+    let healthy = Task { try await loader.resource(ready) }
+    for _ in 0..<200 {
+      let sample = await loader.metrics
+      if sample.deduplicated == 1 && ChatAssetProtocol.counts.requests == 5 { break }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let progress = await loader.metrics
+    precondition(progress.deduplicated == 1 && progress.requests == 5 && progress.peakActive <= 4)
+    let result = try await healthy.value
+    precondition(result.data == Data([77]), "Rate-limited hosts must not block unrelated assets")
+    for task in blocked + extra { task.cancel() }
+    for task in blocked + extra {
+      do { _ = try await task.value; preconditionFailure("Cancel delayed work") } catch is CancellationError {}
+    }
+    precondition(ChatAssetProtocol.counts.requests == 5 && ChatAssetProtocol.counts.active == 0)
+  }
+
   @MainActor static func run() async throws {
     let escapedCharacters: [Unicode.Scalar: String] = ["&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"]
     for scalar in (0...255).compactMap { Unicode.Scalar($0) } + ["👋", "🏽", "é", "́", "中"] {
@@ -71,6 +128,10 @@ enum ChatAssetsTests {
     precondition(routed.contains("dgg-asset://r2cdn.destiny.gg/emotes/image.png"))
     precondition(routed.contains("animation:frames 1s steps(8) 3 -.5s") && routed.contains("background-position:-448px"))
     precondition(routed.contains("url(#mask)") && routed.contains("url(data:image/png;base64,AAAA)"))
+    let many = #"/* 👋🏽 Café */ .e{background:url(1.png),url('#mask'),url(../two.png);content:'🤌'}"#
+    let expected = #"/* 👋🏽 Café */ .e{background:url("dgg-asset://r2cdn.destiny.gg/emotes/1.png"),url('#mask'),url("dgg-asset://r2cdn.destiny.gg/two.png");content:'🤌'}"#
+    let bulk = ChatAssetConfiguration.stylesheet(String(repeating: many, count: 500), relativeTo: configuration.url("emotes/emotes.css"))
+    precondition(bulk == String(repeating: expected, count: 500), "Rewrite only URL tokens and preserve all adjacent Unicode and fragments")
     let url = URL(string: "https://r2cdn.destiny.gg/emotes/image.png?x=1&y=2")!
     precondition(ChatAssetConfiguration.original(ChatAssetConfiguration.proxied(url)!) == url)
     precondition(ChatAssetConfiguration.original(URL(string: "dgg-asset://r2cdn.destiny.gg/emotes/image.png?x=1&y=2&__streamstiny_retry=3")!) == url)
@@ -103,6 +164,7 @@ enum ChatAssetsTests {
 
     let session = URLSessionConfiguration.ephemeral
     session.protocolClasses = [ChatAssetProtocol.self]
+    try await checkBackoff(session)
     let loader = ChatAssetLoader(configuration: session)
     ChatAssetProtocol.prepare { _ in .init(status: 200, data: Data([0, 1, 2, 255]), delay: 0.1) }
     let copies = try await withThrowingTaskGroup(of: Data.self, returning: [Data].self) { group in

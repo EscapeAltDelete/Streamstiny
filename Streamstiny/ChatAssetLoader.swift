@@ -14,17 +14,21 @@ actor ChatAssetLoader {
     var failures = 0
     var deduplicated = 0
     var peakActive = 0
+    var retriesScheduled = 0
   }
   private struct Work {
     let id = UUID()
     let request: URLRequest
     var waiters: [UUID: CheckedContinuation<Resource, Error>] = [:]
     var task: Task<Void, Never>?
+    var retried = false
   }
   private let session: URLSession
   private let snapshotURL: URL?
   private var work: [URL: Work] = [:]
-  private var queue = AssetDownloadQueue<URL>()
+  private var queue = AssetDownloadQueue()
+  private var wake: Task<Void, Never>?
+  private var wakeAt: ContinuousClock.Instant?
   private(set) var metrics = Metrics()
 
   init(configuration: URLSessionConfiguration = .default, snapshotURL: URL? = nil) {
@@ -37,7 +41,7 @@ actor ChatAssetLoader {
     session = URLSession(configuration: configuration)
     self.snapshotURL = snapshotURL
   }
-  deinit { session.invalidateAndCancel() }
+  deinit { wake?.cancel(); session.invalidateAndCancel() }
 
   func resource(_ url: URL, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> Resource {
     try Task.checkCancellation()
@@ -45,50 +49,83 @@ actor ChatAssetLoader {
     let id = UUID()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        if work[url] == nil {
-          work[url] = Work(request: URLRequest(url: url, cachePolicy: cachePolicy))
-        } else { metrics.deduplicated += 1 }
-        work[url]?.waiters[id] = continuation
-        for ready in queue.enqueue(url) { start(ready) }
+        if work[url] != nil {
+          work[url]?.waiters[id] = continuation
+          metrics.deduplicated += 1
+          return
+        }
+        let request = URLRequest(url: url, cachePolicy: cachePolicy)
+        work[url] = Work(request: request, waiters: [id: continuation])
+        queue.enqueue(url)
+        drain()
       }
     } onCancel: {
       Task { await self.cancel(url, waiter: id) }
     }
   }
+
+  private func drain() {
+    for url in queue.ready(at: ContinuousClock().now) { start(url) }
+    guard wakeAt != queue.nextWake else { return }
+    wake?.cancel()
+    wakeAt = queue.nextWake
+    guard let deadline = wakeAt else { wake = nil; return }
+    wake = Task { [weak self] in
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      await self?.resumeQueue(at: deadline)
+    }
+  }
+
+  private func resumeQueue(at deadline: ContinuousClock.Instant) {
+    guard wakeAt == deadline else { return }
+    wakeAt = nil
+    wake = nil
+    drain()
+  }
+
+  private func retry(_ url: URL, id: UUID, at deadline: ContinuousClock.Instant) {
+    guard work[url]?.id == id else { return }
+    work[url]?.task = nil
+    work[url]?.retried = true
+    metrics.retriesScheduled += 1
+    queue.remove(url)
+    queue.enqueue(url, notBefore: deadline)
+    drain()
+  }
+
   private func start(_ url: URL) {
     guard let item = work[url] else { return }
     metrics.peakActive = max(metrics.peakActive, queue.active.count)
     let session = session
     work[url]?.task = Task {
       do {
-        var resource: Resource?
-        for attempt in 0...1 {
-          try Task.checkCancellation()
-          let probe = RequestMetrics()
-          metrics.requests += 1
-          do {
-            let (data, response) = try await session.data(for: item.request, delegate: probe)
-            guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            let sample = probe.sample
-            metrics.bytes += sample.bytes
-            metrics.cacheHits += sample.cached ? 1 : 0
-            if response.statusCode == 200 {
-              resource = Resource(data: ChatImageFormat.normalized(data), response: response)
-              break
-            }
-            guard attempt == 0, [408, 429, 500, 502, 503, 504].contains(response.statusCode) else {
-              throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \(response.statusCode) for \(url.absoluteString)"])
-            }
-            let delay = min(15, max(0.5, Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0.5))
-            try await Task.sleep(for: .seconds(delay))
-          } catch {
-            guard attempt == 0, !Task.isCancelled, (error as? URLError)?.code != .badServerResponse else { throw error }
-            try await Task.sleep(for: .milliseconds(500))
-          }
+        try Task.checkCancellation()
+        let probe = RequestMetrics()
+        metrics.requests += 1
+        let (data, response) = try await session.data(for: item.request, delegate: probe)
+        try Task.checkCancellation()
+        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        let sample = probe.sample
+        metrics.bytes += sample.bytes
+        metrics.cacheHits += sample.cached ? 1 : 0
+        if response.statusCode == 200 {
+          let resource = Resource(data: ChatImageFormat.normalized(data), response: response)
+          complete(url, id: item.id, result: .success(resource))
+          return
         }
-        guard let resource else { throw URLError(.badServerResponse) }
-        complete(url, id: item.id, result: .success(resource))
-      } catch { complete(url, id: item.id, result: .failure(error)) }
+        if [408, 429, 500, 502, 503, 504].contains(response.statusCode) {
+          let header = response.value(forHTTPHeaderField: "Retry-After")
+          let seconds = min(15, max(0.5, Double(header ?? "") ?? 0.5))
+          let deadline = ContinuousClock().now.advanced(by: .seconds(seconds))
+          if response.statusCode == 429 || header != nil { queue.throttle(url, until: deadline) }
+          if !item.retried { retry(url, id: item.id, at: deadline); return }
+        }
+        throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \(response.statusCode) for \(url.absoluteString)"])
+      } catch {
+        if !item.retried, !Task.isCancelled, (error as? URLError)?.code != .badServerResponse {
+          retry(url, id: item.id, at: ContinuousClock().now.advanced(by: .milliseconds(500)))
+        } else { complete(url, id: item.id, result: .failure(error)) }
+      }
     }
   }
   private func complete(_ url: URL, id: UUID, result: Result<Resource, Error>) {
@@ -96,14 +133,16 @@ actor ChatAssetLoader {
     work.removeValue(forKey: url)
     if case .failure = result { metrics.failures += 1 }
     for waiter in item.waiters.values { waiter.resume(with: result) }
-    for ready in queue.finish(url) { start(ready) }
+    queue.remove(url)
+    drain()
   }
   private func cancel(_ url: URL, waiter: UUID) {
     guard let continuation = work[url]?.waiters.removeValue(forKey: waiter) else { return }
     continuation.resume(throwing: CancellationError())
     if work[url]?.waiters.isEmpty == true {
       work.removeValue(forKey: url)?.task?.cancel()
-      for ready in queue.remove(url) { start(ready) }
+      queue.remove(url)
+      drain()
     }
   }
 

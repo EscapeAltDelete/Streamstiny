@@ -648,13 +648,14 @@ struct PlayerView: View {
     @Bindable var controls = controls
     ZStack {
       NativeVideoLayer(
-        playback: playback,
+        playback: playback, sourceID: source.id,
         tap: { count in
+          guard scenePhase == .active else { return }
           controls.tap(count: count, doubleTapEnabled: doubleTapEnabled, toggleChat: toggleChat)
         },
         hold: { active in
           if active { playback.beginCatchUp() } else { playback.endCatchUp() }
-        }, doubleTapEnabled: doubleTapEnabled, toggleChat: toggleChat
+        }, doubleTapEnabled: doubleTapEnabled
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       if playback.playbackRate > 1,
@@ -876,10 +877,10 @@ struct PlaybackSettings: View {
 
 private struct NativeVideoLayer: UIViewRepresentable {
   let playback: NativePlayback
+  let sourceID: String
   let tap: (Int) -> Void
   let hold: (Bool) -> Void
   let doubleTapEnabled: Bool
-  let toggleChat: () -> Void
   func makeCoordinator() -> NativePlayback { playback }
   func makeUIView(context: Context) -> VideoSurface {
     let view = VideoSurface()
@@ -894,22 +895,11 @@ private struct NativeVideoLayer: UIViewRepresentable {
     configure(view)
   }
   private func configure(_ view: VideoSurface) {
-    view.setRenderingView(playback.hls?.engine.view)
+    let engine = playback.hls?.engine
+    view.setRenderingView(engine?.view, sourceID: sourceID, videoSize: engine?.naturalSize ?? .zero)
     view.tap = tap
     view.hold = hold
-    view.accessibilityValue = playback.resolution.isEmpty ? nil : playback.resolution
-    view.accessibilityHint =
-      doubleTapEnabled
-      ? "Hold to catch up at 2 times speed. Double tap to show or hide chat."
-      : "Hold to catch up at 2 times speed."
-    view.accessibilityCustomActions =
-      doubleTapEnabled
-      ? [
-        UIAccessibilityCustomAction(name: "Toggle chat") { _ in
-          toggleChat()
-          return true
-        }
-      ] : []
+    view.configureAccessibility(resolution: playback.resolution, chatEnabled: doubleTapEnabled)
   }
   static func dismantleUIView(_ view: VideoSurface, coordinator: NativePlayback) {
     view.cancelHold()
@@ -923,38 +913,107 @@ private struct NativeVideoLayer: UIViewRepresentable {
 final class VideoSurface: UIView {
   var tap: ((Int) -> Void)?
   var hold: ((Bool) -> Void)?
-  private weak var renderingView: UIView?
-  func setRenderingView(_ view: UIView?) {
-    guard renderingView !== view else { return }
-    renderingView?.removeFromSuperview()
-    renderingView = view
-    guard let view else { return }
-    view.frame = bounds
-    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    view.isUserInteractionEnabled = false
-    addSubview(view)
-  }
-
   private var holding = false
-  private var consumedTouch = false
-  private let press = UILongPressGestureRecognizer()
+  private let picture = UIView()
+  private weak var renderingView: UIView?
+  private var sourceID: String?
+  private var videoSize = CGSize.zero
+  private var zoom = VideoZoom()
+  private var resolution = ""
+  private var chatEnabled: Bool?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    clipsToBounds = true
+    isMultipleTouchEnabled = true
+    // Never transform the KSPlayer view itself (also used for PiP), the
+    // controls, or the gesture coordinate space.
+    picture.frame = bounds
+    picture.isUserInteractionEnabled = false
+    addSubview(picture)
+
+    let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
     press.minimumPressDuration = 0.35
-    press.delaysTouchesBegan = false
-    press.delaysTouchesEnded = false
-    press.addTarget(self, action: #selector(pressed(_:)))
+    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+    pan.maximumNumberOfTouches = 1
     addGestureRecognizer(press)
+    addGestureRecognizer(pinch)
+    addGestureRecognizer(pan)
+
+    let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+    let double = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+    double.numberOfTapsRequired = 2
+    // Recognise doubles even in portrait (where they deliberately do nothing)
+    // so the first tap cannot briefly put the play button under the second.
+    single.require(toFail: double)
+    for tap in [single, double] {
+      tap.require(toFail: pan)
+      tap.require(toFail: pinch)
+      tap.require(toFail: press)
+      addGestureRecognizer(tap)
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func setRenderingView(_ view: UIView?, sourceID: String? = nil, videoSize: CGSize = .zero) {
+    // A stream switch can reuse the same decoder and rendering view.
+    if self.sourceID != sourceID || renderingView !== view {
+      self.sourceID = sourceID
+      zoom = VideoZoom()
+      picture.transform = .identity
+    }
+    if self.videoSize != videoSize {
+      self.videoSize = videoSize
+      setNeedsLayout()
+    }
+    guard renderingView !== view else { return }
+    if renderingView?.superview === picture { renderingView?.removeFromSuperview() }
+    renderingView = view
+    guard let view else { return }
+    view.frame = picture.bounds
+    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.isUserInteractionEnabled = false
+    picture.addSubview(view)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    picture.bounds = CGRect(origin: .zero, size: bounds.size)
+    picture.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    updateZoom() // Re-clamp when rotating or opening the chat panel.
+  }
+
+  private func updateZoom(by factor: CGFloat = 1, around focus: CGPoint = .zero, translation: CGPoint = .zero) {
+    guard renderingView != nil else { return }
+    zoom.update(by: factor, around: focus, translation: translation, viewport: bounds.size, video: videoSize)
+    picture.transform = CGAffineTransform(
+      a: zoom.scale, b: 0, c: 0, d: zoom.scale, tx: zoom.offset.x, ty: zoom.offset.y)
+  }
+
+  @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
+    guard recognizer.state == .began || recognizer.state == .changed else { return }
+    let point = recognizer.location(in: self)
+    updateZoom(by: recognizer.scale, around: CGPoint(x: point.x - bounds.midX, y: point.y - bounds.midY))
+    recognizer.scale = 1
+  }
+
+  @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
+    guard zoom.scale > 1, recognizer.state == .began || recognizer.state == .changed else { return }
+    updateZoom(translation: recognizer.translation(in: self))
+    recognizer.setTranslation(.zero, in: self)
+  }
+
+  @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+    guard window != nil, !holding else { return }
+    tap?(recognizer.numberOfTapsRequired)
+  }
 
   @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
     switch recognizer.state {
     case .began:
       holding = true
-      consumedTouch = true
       hold?(true)
     case .ended, .cancelled, .failed:
       cancelHold()
@@ -968,21 +1027,43 @@ final class VideoSurface: UIView {
     hold?(false)
   }
 
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    consumedTouch = false
-  }
-
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil { cancelHold() }
   }
 
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard !consumedTouch, !holding, press.state != .ended,
-      let touch = touches.first, touch.phase == .ended
-    else { return }
-    tap?(touch.tapCount)
+  func configureAccessibility(resolution: String, chatEnabled: Bool) {
+    self.resolution = resolution
+    guard self.chatEnabled != chatEnabled else { return }
+    self.chatEnabled = chatEnabled
+    accessibilityHint = "Show or hide playback controls. Hold to catch up at 2 times speed."
+    var actions = [UIAccessibilityCustomAction]()
+    if chatEnabled {
+      actions.append(UIAccessibilityCustomAction(name: "Toggle chat") { [weak self] _ in
+        self?.tap?(2)
+        return true
+      })
+    }
+    for (name, factor) in [("Zoom in", CGFloat(2)), ("Zoom out", CGFloat(0.5))] {
+      actions.append(UIAccessibilityCustomAction(name: name) { [weak self] _ in
+        guard let self else { return false }
+        let previous = zoom.scale
+        updateZoom(by: factor)
+        return previous != zoom.scale
+      })
+    }
+    accessibilityCustomActions = actions
   }
+
+  override var accessibilityValue: String? {
+    get {
+      let size = resolution.isEmpty ? nil : resolution
+      guard zoom.scale > 1 else { return size }
+      return [size, "\(Int((zoom.scale * 100).rounded()))% zoom"].compactMap { $0 }.joined(separator: ", ")
+    }
+    set { super.accessibilityValue = newValue }
+  }
+
   override func accessibilityActivate() -> Bool {
     tap?(1)
     return true

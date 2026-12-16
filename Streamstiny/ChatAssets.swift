@@ -75,17 +75,24 @@ struct ChatAssetConfiguration: Codable, Equatable, Sendable {
 
   // Preserve the authoritative CSS verbatim except for routing image URLs through
   // the shared loader. WebKit interprets keyframes, steps, delays and selectors.
+  private static let imageURLs = try! NSRegularExpression(pattern: #"url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)"#)
   static func stylesheet(_ css: String, relativeTo base: URL) -> String {
-    let rule = try! NSRegularExpression(pattern: #"url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)"#)
-    var result = css
-    for match in rule.matches(in: css, range: NSRange(css.startIndex..., in: css)).reversed() {
-      guard let group = (1...3).first(where: { match.range(at: $0).location != NSNotFound }),
-        let range = Range(match.range(at: group), in: css), let whole = Range(match.range, in: result) else { continue }
-      let address = String(css[range])
+    // NSRegularExpression reports UTF-16 offsets. Walk the original string
+    // once instead of shifting the growing, already-rewritten suffix per URL.
+    let source = css as NSString
+    var result = "", cursor = 0
+    result.reserveCapacity(css.utf8.count)
+    for match in imageURLs.matches(in: css, range: NSRange(location: 0, length: source.length)) {
+      guard let group = (1...3).first(where: { match.range(at: $0).location != NSNotFound }) else { continue }
+      let address = source.substring(with: match.range(at: group))
       guard !address.hasPrefix("#"), let url = URL(string: address, relativeTo: base)?.absoluteURL,
         let proxy = proxied(url) else { continue }
-      result.replaceSubrange(whole, with: "url(\"" + proxy.absoluteString + "\")")
+      result += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+      result += "url(\"" + proxy.absoluteString + "\")"
+      cursor = NSMaxRange(match.range)
     }
+    guard cursor != 0 else { return css }
+    result += source.substring(from: cursor)
     return result
   }
 }

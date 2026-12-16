@@ -41,9 +41,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
-  # Serialize main builds through publication so two builds cannot select one version.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # PR refs include the PR number. A fork's "main" or a review patch must
+  # never cancel a pending release or compete for its publication slot.
+  group: ${{ github.workflow }}-${{ inputs.review_patch && 'review' || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' || inputs.review_patch != '' }}
 jobs:
   tests:
     if: github.repository == 'EscapeAltDelete/Streamstiny'
@@ -150,7 +151,10 @@ jobs:
           python3 scripts/compact_packages.py
           python3 scripts/patch_playback.py
           python3 scripts/build_input_times.py restore
-          xcodebuild build -project Streamstiny.xcodeproj -scheme Streamstiny -configuration Release -destination 'generic/platform=iOS' -clonedSourcePackagesDirPath build/SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -derivedDataPath build/device -jobs "$(sysctl -n hw.logicalcpu)" -parallelizeTargets -showBuildTimingSummary ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$APP_BUILD"
+          # Apply the app's Release symbol policy to SwiftPM targets too.
+          xcodebuild build -project Streamstiny.xcodeproj -scheme Streamstiny -configuration Release -destination 'generic/platform=iOS' -clonedSourcePackagesDirPath build/SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -derivedDataPath build/device -jobs "$(sysctl -n hw.logicalcpu)" -parallelizeTargets -showBuildTimingSummary ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO \
+            MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$APP_BUILD"
           python3 scripts/build_input_times.py save
       - name: Package and validate TrollStore IPA
         run: bash scripts/package.sh
@@ -162,19 +166,19 @@ jobs:
           retention-days: 3
           compression-level: 0
       - name: Save verified XcodeGen archive
-        if: github.ref == 'refs/heads/main' && steps.xcodegen.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.review_patch && steps.xcodegen.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/Library/Caches/Streamstiny/xcodegen.zip
           key: ${{ steps.xcodegen.outputs.cache-primary-key }}
       - name: Save pinned native playback packages
-        if: github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.review_patch && steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/SourcePackages
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Save compiled release products
-        if: github.ref == 'refs/heads/main' && steps.release.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.review_patch && steps.release.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |

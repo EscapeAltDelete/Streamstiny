@@ -18,7 +18,7 @@ if include_player:
 if asset_root := os.environ.get("CHAT_ASSET_SOURCE_ROOT"):
     # Explicitly isolate renderer changes when old discovery/format support no
     # longer works with the live upstream catalog. Both copies use the same assets.
-    asset_names = ["ChatAssets.swift", "ChatAssetLoader.swift", "ChatImageFormat.swift", "EmoteStore.swift"]
+    asset_names = ["AssetDownloadQueue.swift", "ChatAssets.swift", "ChatAssetLoader.swift", "ChatImageFormat.swift", "EmoteStore.swift"]
     names = [path for path in names if path.name not in asset_names]
     names += [Path(asset_root) / name for name in asset_names]
 for path in names:
