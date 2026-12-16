@@ -26,6 +26,18 @@ enum ChatEncodingTests {
     testChatOrder()
     testComposer()
     testSentHistory()
+    testWhisperUnread()
+  }
+
+  private static func testWhisperUnread() {
+    precondition(ChatWhisperUnread(counts: [Int]()).badge == nil)
+    precondition(ChatWhisperUnread(-1).badge == nil)
+    precondition(ChatWhisperUnread(counts: [2, 0, 7]).badge == "9")
+    precondition(ChatWhisperUnread(99).badge == "99")
+    let large = ChatWhisperUnread(counts: [99, 2])
+    precondition(large.badge == "99+" && large.count == 101)
+    precondition(ChatWhisperUnread(counts: [Int.max, -7, 2]).count == Int.max)
+    print("Passed unread whisper totals and badge formatting")
   }
 
   private static func testSentHistory() {

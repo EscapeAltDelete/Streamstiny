@@ -174,48 +174,8 @@ struct ChatToolsView: View {
             Link("Profile and ban information", destination: URL(string: "https://www.destiny.gg/profile")!)
           }
         }
-        Section("Whispers") {
-          ForEach(chat.conversationNames.keys.sorted(), id: \.self) { nick in
-            Button {
-              chat.openConversation(nick); dismiss()
-            } label: {
-              HStack {
-                VStack(alignment: .leading) {
-                  Text(chat.conversationNames[nick] ?? nick)
-                  if let preview = chat.conversationPreviews[nick] { Text(preview).font(.caption).lineLimit(1).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                if let count = chat.unreadWhispers[nick], count > 0 { Text("\(count)").monospacedDigit() }
-              }
-            }
-          }
-          if chat.conversationNames.isEmpty { Text("Long press a message to start a whisper.").foregroundStyle(.secondary) }
-          if chat.loadingConversations { ProgressView("Loading conversations…") }
-          if chat.moreConversations { Button("More conversations") { Task { await chat.loadConversations(more: true) } } }
-          Button("Return to public chat") { chat.activeRecipient = nil; dismiss() }
-        }
-        Section("Users (\(chat.users.count))") {
-          TextField("Find user", text: $search).textInputAutocapitalization(.never).autocorrectionDisabled()
-          ForEach(chat.users.values.filter { search.isEmpty || $0.nick.localizedCaseInsensitiveContains(search) }.sorted { $0.id < $1.id }) { user in
-            Menu {
-              Button { profile = user } label: { Label("Profile and badges", systemImage: "person.crop.circle") }
-              Button { chat.openConversation(user.nick); dismiss() } label: { Label("Whisper", systemImage: "envelope") }
-              Button(chat.ignored.contains(user.id) ? "Unignore" : "Ignore") {
-                if chat.ignored.contains(user.id) { chat.unignore(user.nick) } else { chat.ignore(user.nick) }
-              }
-              Button(chat.highlighted.contains(user.id) ? "Remove highlight" : "Highlight") {
-                chat.highlight(user.nick, enabled: !chat.highlighted.contains(user.id))
-              }
-            } label: {
-              HStack {
-                Text(user.nick)
-                Spacer()
-                Text(user.moderator ? "Moderator" : user.tier > 0 ? "Tier \(user.tier)" : "")
-                  .font(.caption).foregroundStyle(.secondary)
-              }.foregroundStyle(.primary)
-            }
-          }
-        }
+        ChatWhisperConversationSection(chat: chat, title: "Whispers")
+        ChatUserRosterSection(chat: chat, search: $search) { profile = $0 }
         Section("Ignored users") {
           ForEach(chat.ignored.sorted(), id: \.self) { nick in
             HStack { Text(nick); Spacer(); Button("Unignore") { chat.unignore(nick) } }
@@ -226,6 +186,58 @@ struct ChatToolsView: View {
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .sheet(item: $profile) { user in ChatUserProfileView(emotes: emotes, initial: user, chat: chat) }
         .task { await chat.loadConversations() }
+        .onAppear { chat.userRoster.show(chat.users, search: search) }
+        .onDisappear { chat.userRoster.hide() }
+    }
+  }
+}
+
+// Keep roster invalidation separate from account, conversation and chat settings rows.
+private struct ChatUserRosterSection: View {
+  let chat: ChatStore
+  @Binding var search: String
+  let showProfile: (ChatUser) -> Void
+
+  var body: some View {
+    let snapshot = chat.userRoster.snapshot
+    Section("Users (\(snapshot.count))") {
+      TextField("Find user", text: $search).textInputAutocapitalization(.never).autocorrectionDisabled()
+        .onChange(of: search) { _, query in chat.userRoster.filter(query) }
+      ForEach(snapshot.rows) { row in
+        ChatUserRosterRow(chat: chat, row: row, showProfile: showProfile)
+      }
+    }
+  }
+}
+
+private struct ChatUserRosterRow: View {
+  let chat: ChatStore
+  let row: ChatUserRoster.Row
+  let showProfile: (ChatUser) -> Void
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    Menu {
+      Button {
+        showProfile(chat.users[row.id] ?? ChatUser(["nick": row.nick]))
+      } label: { Label("Profile and badges", systemImage: "person.crop.circle") }
+      Button { chat.openConversation(row.nick); dismiss() } label: { Label("Whisper", systemImage: "envelope") }
+      Button(chat.ignored.contains(row.id) ? "Unignore" : "Ignore") {
+        if chat.ignored.contains(row.id) { chat.unignore(row.nick) } else { chat.ignore(row.nick) }
+      }
+      Button(chat.highlighted.contains(row.id) ? "Remove highlight" : "Highlight") {
+        chat.highlight(row.nick, enabled: !chat.highlighted.contains(row.id))
+      }
+    } label: {
+      HStack {
+        Text(row.nick)
+        Spacer()
+        switch row.status {
+        case .moderator: Text("Moderator").font(.caption).foregroundStyle(.secondary)
+        case .subscriber(let tier): Text("Tier \(tier)").font(.caption).foregroundStyle(.secondary)
+        case .regular: EmptyView()
+        }
+      }.foregroundStyle(.primary)
     }
   }
 }
@@ -275,13 +287,17 @@ struct ChatCompletionBar: View {
     return Array(Set(names + matches).sorted().prefix(8))
   }
   var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack {
-        ForEach(suggestions.prefix(8), id: \.self) { suggestion in
-          Button(suggestion) { draft = String(draft.dropLast(token.count)) + suggestion + " " }
-            .font(.caption).buttonStyle(.bordered)
+    let matches = suggestions.prefix(8)
+    if !matches.isEmpty {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack {
+          ForEach(matches, id: \.self) { suggestion in
+            Button(suggestion) { draft = String(draft.dropLast(token.count)) + suggestion + " " }
+              .font(.caption).buttonStyle(.bordered)
+          }
         }
       }
+      .frame(minWidth: 80, idealWidth: 80, maxWidth: .infinity)
     }
   }
 }

@@ -16,7 +16,8 @@ import Vision
     surface.tap = { count in controls.tap(count: count) { chatToggles += 1 } }
 
     let gestures = try XCTUnwrap(surface.gestureRecognizers)
-    XCTAssertEqual(gestures.compactMap { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired }.sorted(), [1, 2])
+    XCTAssertEqual(gestures.compactMap { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired }, [1],
+      "Use a native tap classifier without a hard-coded UIKit double-tap delay")
     XCTAssertTrue(gestures.contains { $0 is UIPinchGestureRecognizer })
     XCTAssertTrue(gestures.contains { ($0 as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 1 })
     XCTAssertTrue(gestures.contains { $0 is UILongPressGestureRecognizer })
@@ -46,7 +47,11 @@ import Vision
     XCTAssertFalse(controls.visible)
     surface.configureAccessibility(resolution: "", chatEnabled: false)
     XCTAssertFalse(surface.accessibilityCustomActions?.contains { $0.name == "Toggle chat" } == true)
-    XCTAssertTrue(surface.accessibilityActivate())
+    surface.configureGestures(delayMS: 500, enabled: false)
+    XCTAssertFalse(surface.accessibilityActivate())
+    XCTAssertFalse(controls.visible, "An inactive or covered surface cannot show playback controls")
+    surface.configureGestures(delayMS: 500, enabled: true)
+    XCTAssertTrue(surface.accessibilityActivate(), "VoiceOver activates controls directly without waiting for another tap")
     XCTAssertTrue(controls.visible)
     XCTAssertEqual(chatToggles, 1)
   }
@@ -278,6 +283,36 @@ import Vision
     try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
     return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
   }
+  func testGeneralOpensWithTheSavedTapDelay() async throws {
+    let defaults = UserDefaults.standard
+    let key = PlaybackTapTiming.preferenceKey
+    let previous = defaults.object(forKey: key)
+    let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
+    let original = window.rootViewController
+    defer {
+      defaults.set(previous, forKey: key)
+      window.rootViewController = original
+    }
+
+    func labels(name: String) async throws -> String {
+      let host = UIHostingController(rootView: NavigationStack { GeneralPreferencesView() })
+      window.rootViewController = host
+      window.makeKeyAndVisible()
+      host.view.layoutIfNeeded()
+      try await Task.sleep(for: .milliseconds(300))
+      return try text(in: snapshot(host.view, name: name))
+    }
+
+    defaults.removeObject(forKey: key)
+    let initial = try await labels(name: "general-default-tap-delay")
+    XCTAssertTrue(initial.contains("\(PlaybackTapTiming.defaultDelayMS) ms"), initial)
+    XCTAssertNil(defaults.object(forKey: key), "Browsing General must not write the default")
+    defaults.set(475, forKey: key)
+    let reopened = try await labels(name: "general-saved-tap-delay")
+    XCTAssertTrue(reopened.contains("475 ms"), reopened)
+    XCTAssertEqual(defaults.integer(forKey: key), 475)
+  }
+
   func testAngelThumpStatisticsAndRecovery() async throws {
     let defaults = UserDefaults.standard, previous = UserDefaults.standard.object(forKey: "showBitrate")
     let previousLatency = defaults.object(forKey: "angelthumpLowLatency")

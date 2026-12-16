@@ -4,28 +4,30 @@ import UserNotifications
 struct SettingsView: View {
   let chat: ChatStore
   @Environment(\.dismiss) private var dismiss
+  private enum Page: Hashable { case general, player, chat, notifications, accounts }
+
   var body: some View {
     NavigationStack {
       List {
-        NavigationLink { ChatLayoutPreferencesView() } label: {
-          Label("General", systemImage: "gearshape")
-        }
-        NavigationLink { PlaybackPreferencesView() } label: {
-          Label("Player", systemImage: "play.circle")
-        }
-        NavigationLink { ChatPreferencesView(chat: chat) } label: {
-          Label("Chat", systemImage: "bubble.left.and.bubble.right")
-        }
-        NavigationLink { NotificationPreferencesView(chat: chat) } label: {
-          Label("Notifications", systemImage: "bell")
-        }
-        NavigationLink { AccountPreferencesView(chat: chat) } label: {
-          Label("Accounts", systemImage: "person.crop.circle")
-        }
+        NavigationLink(value: Page.general) { Label("General", systemImage: "gearshape") }
+        NavigationLink(value: Page.player) { Label("Player", systemImage: "play.circle") }
+        NavigationLink(value: Page.chat) { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+        NavigationLink(value: Page.notifications) { Label("Notifications", systemImage: "bell") }
+        NavigationLink(value: Page.accounts) { Label("Accounts", systemImage: "person.crop.circle") }
       }
       .listStyle(.insetGrouped)
       .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+      // Only construct the selected form and start observing its preferences.
+      .navigationDestination(for: Page.self) { page in
+        switch page {
+        case .general: GeneralPreferencesView()
+        case .player: PlaybackPreferencesView()
+        case .chat: ChatPreferencesView(chat: chat)
+        case .notifications: NotificationPreferencesView(chat: chat)
+        case .accounts: AccountPreferencesView(chat: chat)
+        }
+      }
     }
   }
 }
@@ -89,10 +91,18 @@ struct PlaybackPreferencesView: View {
   }
 }
 
-private struct ChatLayoutPreferencesView: View {
+struct GeneralPreferencesView: View {
   @AppStorage("chatOnLeft") private var chatOnLeft = false
   @AppStorage("chatOverlay") private var chatOverlay = false
   @AppStorage("chatFraction") private var chatFraction = 0.36
+  @AppStorage(PlaybackTapTiming.preferenceKey) private var tapDelayMS = PlaybackTapTiming.defaultDelayMS
+
+  private var tapDelay: Binding<Double> {
+    Binding(get: { Double(PlaybackTapTiming.normalized(tapDelayMS)) }, set: {
+      tapDelayMS = PlaybackTapTiming.normalized(Int($0.rounded()))
+    })
+  }
+
   var body: some View {
     Form {
       Section("Landscape layout") {
@@ -103,13 +113,62 @@ private struct ChatLayoutPreferencesView: View {
         Toggle("Overlay chat", isOn: $chatOverlay).accessibilityIdentifier("chatOverlay")
       }
       Section {
-        LabeledContent("Landscape chat size", value: "\(Int((chatFraction * 100).rounded()))%")
-        Slider(value: $chatFraction, in: 0.25...0.65, step: 0.01) { Text("Chat size") }
-          .accessibilityIdentifier("chatSize")
+        PreferenceSlider(value: $chatFraction, title: "Landscape chat size", range: 0.25...0.65,
+          step: 0.01, identifier: "chatSize") { "\(Int(($0 * 100).rounded()))%" }
       } footer: {
         Text("In portrait, chat fills the space below the video regardless of this limit.")
       }
-    }.navigationTitle("General").navigationBarTitleDisplayMode(.inline)
+      Section {
+        let limits = PlaybackTapTiming.range
+        PreferenceSlider(value: tapDelay, title: "Single-tap delay",
+          range: Double(limits.lowerBound)...Double(limits.upperBound),
+          step: Double(PlaybackTapTiming.stepMS), identifier: "playerTapDelay") { "\(Int($0.rounded())) ms" }
+      } header: {
+        Text("Player gestures")
+      } footer: {
+        Text("A shorter delay makes the playback controls respond sooner. A longer delay gives you more time to double-tap.")
+      }
+    }
+    .navigationTitle("General").navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+private struct PreferenceSlider: View {
+  @Binding var value: Double
+  let title: LocalizedStringKey
+  let range: ClosedRange<Double>
+  let step: Double
+  let identifier: String
+  let formatted: (Double) -> String
+  // The thumb and label preview the value without relaying each tick to the
+  // live video or chat behind this sheet.
+  @State private var draft: Double?
+
+  var body: some View {
+    let label = formatted(draft ?? value)
+    LabeledContent {
+      Text(label).monospacedDigit()
+    } label: { Text(title) }
+    Slider(value: Binding(get: { draft ?? value }, set: {
+      if draft != nil { draft = $0 }
+      else if value != $0 { value = $0 }
+    }), in: range, step: step) {
+      Text(title)
+    } onEditingChanged: { editing in
+      editingChanged(editing)
+    }
+    .accessibilityValue(Text(label))
+    .accessibilityIdentifier(identifier)
+    .onDisappear { editingChanged(false) }
+  }
+
+  private func editingChanged(_ editing: Bool) {
+    if editing {
+      if draft == nil { draft = value }
+    } else if let result = draft {
+      draft = nil
+      if value != result { value = result }
+    }
   }
 }
 
@@ -137,15 +196,32 @@ private struct ChatPreferencesView: View {
   @AppStorage("highlightChatTags") private var highlightTags = false
   @AppStorage("syncWebsiteChatSettings") private var automaticSync = true
   @State private var syncResult: String?
-  @State private var syncing = false
+  @State private var syncTask: Task<Void, Never>?
+  @State private var openedWith: Snapshot?
+  private var syncing: Bool { syncTask != nil }
+
+  // Compare only values exposed on this page. The baseline is not used to drive
+  // or persist settings; AppStorage remains authoritative.
+  private struct Snapshot: Equatable {
+    let local: [AnyHashable]
+    let website: [AnyHashable]
+  }
+
+  private var snapshot: Snapshot {
+    Snapshot(local: [fontSize, disableEmoteCombos, censoredWords],
+      website: [timestamps, hideFlairIcons, collapsePolls, disableMentionHighlight, highlightTags,
+        focusMentions, customHighlights, removedMessages, maximumChatMessages, disableEmoteAnimations,
+        autocomplete, showWhispers, harshIgnore, chat.ignored, previewImages, hideNSFW, hideNSFL, censorWords])
+  }
+
   var body: some View {
     Form {
       Section("Appearance") {
         Toggle("Show timestamps", isOn: $timestamps)
         Toggle("Show badges", isOn: Binding(get: { !hideFlairIcons }, set: { hideFlairIcons = !$0 }))
         Toggle("Start polls collapsed", isOn: $collapsePolls)
-        LabeledContent("Text size", value: "\(Int(fontSize))")
-        Slider(value: $fontSize, in: 12...26, step: 1) { Text("Text size") }
+        PreferenceSlider(value: $fontSize, title: "Text size", range: 12...26, step: 1,
+          identifier: "chatFontSize") { "\(Int($0))" }
       }
       Section("Messages") {
         Toggle("Highlight mentions of me", isOn: Binding(get: { !disableMentionHighlight }, set: { disableMentionHighlight = !$0 }))
@@ -177,7 +253,7 @@ private struct ChatPreferencesView: View {
         Toggle("Censor words", isOn: $censorWords)
         if censorWords { TextField("Words to censor, separated by commas", text: $censoredWords) }
       }
-      if DestinyAccount.hasSession {
+      if chat.hasSession {
         Section("Website settings") {
           Toggle("Sync chat settings with Destiny.gg", isOn: $automaticSync)
             .onChange(of: automaticSync) { _, enabled in if enabled { sync(save: false) } }
@@ -190,22 +266,39 @@ private struct ChatPreferencesView: View {
         }
       }
     }.navigationTitle("Chat").navigationBarTitleDisplayMode(.inline)
-      .onDisappear {
-        chat.settingsChanged()
-        if automaticSync, DestinyAccount.hasSession, chat.identity != nil {
-          Task {
-            do { try await ChatPreferences.save(from: chat) }
-            catch is CancellationError {} catch { chat.error = "Website settings: " + error.localizedDescription }
-          }
-        }
-      }
+      .onAppear { openedWith = snapshot }
+      .task { chat.refreshSessionStatus() }
+      .onDisappear { finishVisit() }
   }
-  private func sync(save: Bool) {
-    syncing = true
+
+  private func finishVisit() {
+    guard let openedWith else { return }
+    let final = snapshot
+    guard final != openedWith else { return }
+    chat.settingsChanged()
+    guard final.website != openedWith.website, automaticSync, chat.hasSession, let identity = chat.identity else { return }
+    let pending = syncTask
     Task {
-      defer { syncing = false }
+      await pending?.value
+      // An explicit successful load updates the baseline; don't echo it back.
+      if self.openedWith?.website != snapshot.website {
+        await saveChangedWebsitePreferences(for: chat, identity: identity)
+      }
+    }
+  }
+
+  private func sync(save: Bool) {
+    guard syncTask == nil else { return }
+    syncTask = Task {
+      defer { syncTask = nil }
       do {
-        if save { try await ChatPreferences.save(from: chat) } else { try await ChatPreferences.load(into: chat) }
+        if save {
+          try await ChatPreferences.save(from: chat)
+        } else {
+          try await ChatPreferences.load(into: chat)
+          // Server settings have been reapplied and the chat refreshed.
+          openedWith = snapshot
+        }
         syncResult = save ? "Website settings saved." : "Website settings loaded."
       } catch { syncResult = error.localizedDescription }
     }
@@ -217,6 +310,9 @@ private struct NotificationPreferencesView: View {
   @AppStorage("notifyChatWhispers") private var notifyWhispers = false
   @AppStorage("notifyChatMentions") private var notifyMentions = false
   @State private var failure: String?
+  @State private var openedWith: (whispers: Bool, mentions: Bool)?
+  @State private var authorization: Task<Void, Never>?
+  private var alerts: (Bool, Bool) { (notifyWhispers, notifyMentions) }
   var body: some View {
     Form {
       Section {
@@ -228,27 +324,38 @@ private struct NotificationPreferencesView: View {
       if let failure { Text(failure).foregroundStyle(.secondary) }
     }
     .navigationTitle("Notifications").navigationBarTitleDisplayMode(.inline)
-    .onChange(of: notifyWhispers || notifyMentions) { _, enabled in
-      if enabled {
-        Task {
-          do {
-            if try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) == false {
-              notifyWhispers = false; notifyMentions = false
-              failure = "Notifications are disabled in iOS Settings."
-            }
-          } catch { failure = error.localizedDescription }
-        }
-      }
-    }
+    .onAppear { openedWith = alerts }
+    .onChange(of: notifyWhispers) { _, enabled in if enabled { authorizeAlerts() } }
+    .onChange(of: notifyMentions) { _, enabled in if enabled { authorizeAlerts() } }
     .onDisappear {
-      if ChatPreferences.automaticSync, DestinyAccount.hasSession, chat.identity != nil {
-        Task {
-          do { try await ChatPreferences.save(from: chat) }
-          catch is CancellationError {} catch { chat.error = "Website settings: " + error.localizedDescription }
-        }
+      guard let openedWith, alerts != openedWith,
+        ChatPreferences.automaticSync, chat.hasSession, let identity = chat.identity else { return }
+      let pending = authorization
+      Task {
+        await pending?.value
+        if alerts != openedWith { await saveChangedWebsitePreferences(for: chat, identity: identity) }
       }
     }
   }
+
+  private func authorizeAlerts() {
+    guard authorization == nil else { return }
+    authorization = Task {
+      defer { authorization = nil }
+      do {
+        if try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) == false {
+          notifyWhispers = false; notifyMentions = false
+          failure = "Notifications are disabled in iOS Settings."
+        }
+      } catch { failure = error.localizedDescription }
+    }
+  }
+}
+
+@MainActor private func saveChangedWebsitePreferences(for chat: ChatStore, identity: String) async {
+  guard ChatPreferences.automaticSync, chat.identity == identity, chat.refreshSessionStatus() else { return }
+  do { try await ChatPreferences.save(from: chat) }
+  catch is CancellationError {} catch { chat.error = "Website settings: " + error.localizedDescription }
 }
 
 private struct AccountPreferencesView: View {
@@ -260,16 +367,20 @@ private struct AccountPreferencesView: View {
   @AppStorage("destinyLogin") private var destinyLogin = ""
   var body: some View {
     Form {
-      AccountSection(service: "Destiny.gg", username: DestinyAccount.hasSession ? chat.identity ?? (destinyLogin.isEmpty ? nil : destinyLogin) : nil,
+      AccountSection(service: "Destiny.gg", username: chat.hasSession ? chat.identity ?? (destinyLogin.isEmpty ? nil : destinyLogin) : nil,
         signIn: { destinySignIn = true }, signOut: {
-          do { try DestinyAccount.signOut(); Task { await chat.restart() } }
-          catch { failure = error.localizedDescription }
+          do {
+            try DestinyAccount.signOut()
+            chat.refreshSessionStatus()
+            Task { await chat.restart() }
+          } catch { failure = error.localizedDescription }
         })
       AccountSection(service: "Twitch", username: twitch.linked ? twitch.login ?? "Twitch account" : nil,
         signIn: { twitchSignIn = true }, signOut: { Task { await twitch.signOut() } })
       if let failure { Section { Text(failure).font(.callout).foregroundStyle(.secondary) } }
       if let message = twitch.message { Section { Text(message).font(.callout).foregroundStyle(.secondary) } }
     }.navigationTitle("Accounts").navigationBarTitleDisplayMode(.inline)
+      .task { chat.refreshSessionStatus() }
       .sheet(isPresented: $destinySignIn) { DestinyLoginView(chat: chat) }
       .sheet(isPresented: $twitchSignIn) {
         NavigationStack {

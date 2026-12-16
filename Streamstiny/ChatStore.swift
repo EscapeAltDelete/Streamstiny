@@ -10,6 +10,7 @@ import Observation
   private(set) var identity: String?
   private(set) var account: ChatUser?
   private(set) var users: [String: ChatUser] = [:]
+  let userRoster = ChatUserRoster()
   private(set) var poll: ChatPoll?
   private(set) var subOnly = 0
   private(set) var mutedUntil: Date?
@@ -141,10 +142,11 @@ import Observation
         self?.identity = nil
         self?.account = nil
         self?.users = [:]
+        self?.userRoster.replace(with: [:])
         self?.banned = false
         self?.subOnly = 0
         self?.pendingWhispers.removeAll()
-        if DestinyAccount.hasSession { _ = try? await DestinyAccount.request("/api/chat/me") }
+        if self?.refreshSessionStatus() == true { _ = try? await DestinyAccount.request("/api/chat/me") }
         await connection.connect()
         let opened = Date()
         do {
@@ -199,10 +201,17 @@ import Observation
     if desiredActive { start() }
   }
 
+  @discardableResult
+  func refreshSessionStatus() -> Bool {
+    let linked = DestinyAccount.hasSession
+    if hasSession != linked { hasSession = linked }
+    return linked
+  }
+
   func restart() async {
     await stop()
     resetPrivateMessages()
-    hasSession = DestinyAccount.hasSession
+    refreshSessionStatus()
     start()
   }
 
@@ -366,9 +375,11 @@ import Observation
     UserDefaults.standard.set(tagColors, forKey: "chatTagColors")
   }
   private func remember(_ user: ChatUser) {
-    guard users[user.id] != user else { return }
+    let id = user.id
+    guard users[id] != user else { return }
     userRevision += 1
-    users[user.id] = user
+    users[id] = user
+    userRoster.update(user, id: id)
   }
   func system(_ text: String) { enqueue([ChatMessage(payload: ["data": text], kind: "SYSTEM")]) }
   func openConversation(_ nick: String) {
@@ -403,7 +414,7 @@ import Observation
     } catch { if privateGeneration == version { self.error = error.localizedDescription } }
   }
   func loadConversations(more: Bool = false) async {
-    guard DestinyAccount.hasSession, !loadingConversations else { return }
+    guard !loadingConversations, refreshSessionStatus() else { return }
     loadingConversations = true
     let version = privateGeneration
     defer { if privateGeneration == version { loadingConversations = false } }
@@ -414,7 +425,7 @@ import Observation
         path += "?last-timestamp=\(timestamp)&last-id=\(cursor.id)"
       }
       let data = try await DestinyAccount.request(path)
-      guard privateGeneration == version else { return }
+      guard privateGeneration == version, !Task.isCancelled else { return }
       guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any],
         reply["success"] as? Bool == true, let payload = reply["data"] as? [String: Any],
         let rows = payload["results"] as? [[String: Any]] else {
@@ -431,7 +442,11 @@ import Observation
       if let cursor = payload["nextPageOffset"] as? [String: Any], let id = cursor["id"] as? Int,
         let timestamp = cursor["timestamp"] as? String { conversationCursor = (timestamp, id) }
       else { conversationCursor = nil; moreConversations = false }
-    } catch { if privateGeneration == version { self.error = error.localizedDescription } }
+    } catch is CancellationError {} catch {
+      if privateGeneration == version, !Task.isCancelled, (error as? URLError)?.code != .cancelled {
+        self.error = error.localizedDescription
+      }
+    }
   }
   private func resetPrivateMessages() {
     privateGeneration += 1
@@ -562,9 +577,14 @@ import Observation
     case .names(let list):
       userRevision += 1
       users = Dictionary(list.filter { !$0.nick.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+      userRoster.replace(with: users)
     case .presence(let joined, let removed):
       for user in joined where !user.nick.isEmpty { remember(user) }
-      for nick in removed { users.removeValue(forKey: nick.lowercased()) }
+      for nick in removed {
+        let id = nick.lowercased()
+        users.removeValue(forKey: id)
+        userRoster.remove(id)
+      }
     case .subOnly(let tier): subOnly = tier
     case .poll(let poll): startPoll(poll)
     case .pollStop(let result): closePoll(result)

@@ -57,6 +57,7 @@ import Foundation
     precondition(external.playbackURL(master: base) == base, "Keep alternate audio on its master")
     try ChatEncodingTests.run()
     try ChatPollTests.run()
+    try await ChatUserRosterTests.run()
     try await ChatAssetsTests.run()
     ChatImageFormatTests.run()
     TwitchPlaybackTests.run()

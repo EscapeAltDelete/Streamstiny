@@ -1,5 +1,23 @@
 import Foundation
 
+struct ChatWhisperUnread {
+  let count: Int
+
+  init(_ count: Int) { self.count = max(0, count) }
+
+  init(counts: some Sequence<Int>) {
+    self.count = counts.reduce(0) { total, count in
+      let sum = total.addingReportingOverflow(max(0, count))
+      return sum.overflow ? Int.max : sum.partialValue
+    }
+  }
+
+  var badge: String? {
+    guard count > 0 else { return nil }
+    return count > 99 ? "99+" : String(count)
+  }
+}
+
 // Session-only, never a copy of whispers or local command arguments.
 struct ChatSentHistory {
   private(set) var messages: [String] = []
