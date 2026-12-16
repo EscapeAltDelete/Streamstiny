@@ -38,48 +38,13 @@ enum PlaybackGestureTests {
 
   private static func tapTiming() {
     precondition(PlaybackTapTiming.normalized(.min) == 0 && PlaybackTapTiming.normalized(.max) == 1_000)
-    precondition(PlaybackTapTiming.seconds(0) == 0 && PlaybackTapTiming.seconds(1_000) == 1)
     precondition(PlaybackTapTiming.normalized(319) == 325)
-    precondition(PlaybackTapTiming.seconds(PlaybackTapTiming.defaultDelayMS) == 0.3)
-
-    let point = CGPoint(x: 80, y: 120)
-    var taps = PlaybackTapSequence()
-    for time in [0.1, 0.2] {
-      taps.contactBegan(at: time - 0.04, point: point)
-      precondition(taps.recognized(at: time, point: point, delayMS: 0) == .immediateSingle,
-        "0 ms never waits or groups physical taps")
-      precondition(!taps.confirmSingle(), "Immediate taps leave no timer to fire later")
-    }
-    taps.contactBegan(at: 0.9, point: point)
-    precondition(taps.recognized(at: 1.0, point: point, delayMS: 250) == .wait(milliseconds: 250))
-    precondition(taps.confirmSingle(), "An isolated tap is actionable when its scheduled delay expires")
-    precondition(!taps.confirmSingle(), "A single tap cannot fire twice")
-
-    // A second touch 950 ms later is inside the longer setting but outside
-    // the shorter one. The short delay would already have produced a single.
-    for delay in [250, 1_000] {
-      taps.contactBegan(at: 1.9, point: point)
-      precondition(taps.recognized(at: 2.0, point: point, delayMS: delay) == .wait(milliseconds: delay))
-      if delay == 250 { precondition(taps.confirmSingle()) }
-      taps.contactBegan(at: 2.95, point: point)
-      precondition(!taps.confirmSingle(), "The first timer must not fire once a second finger goes down")
-      let decision = taps.recognized(at: 3.10, point: point, delayMS: delay)
-      precondition(decision == (delay == 1_000 ? .doubleTap : .wait(milliseconds: delay)),
-        "Classify by when the second tap starts, even if it ends beyond the window")
-      if delay == 250 { precondition(taps.confirmSingle()) }
-      else { precondition(!taps.confirmSingle(), "A double tap must not leak a single") }
-    }
-
-    precondition(taps.recognized(at: 4.0, point: point, delayMS: 300) == .wait(milliseconds: 300))
-    taps.contactBegan(at: 4.2, point: point)
-    precondition(!taps.confirmSingle(), "A swipe, hold or pinch after a tap cancels the pending single")
-    taps = PlaybackTapSequence()
-    precondition(!taps.confirmSingle(), "An interrupted gesture cannot leave a pending tap")
-    precondition(taps.recognized(at: 6.0, point: point, delayMS: 300) == .wait(milliseconds: 300))
-    let far = CGPoint(x: 200, y: 100)
-    taps.contactBegan(at: 6.15, point: far)
-    precondition(taps.recognized(at: 6.2, point: far, delayMS: 300) == .wait(milliseconds: 300),
-      "Touches far apart do not toggle chat")
+    precondition(PlaybackTapTiming.defaultDelayMS == 0)
+    precondition(PlaybackTapTiming.extraDelay(0) == nil,
+      "Zero leaves UIKit double-tap detection in charge, without an extra timer")
+    precondition(PlaybackTapTiming.extraDelay(25) == .milliseconds(25))
+    precondition(PlaybackTapTiming.extraDelay(1_000) == .seconds(1),
+      "The upper endpoint adds exactly one second after a confirmed single tap")
   }
 
   private static func chatSwipe() {

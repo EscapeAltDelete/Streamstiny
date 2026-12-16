@@ -120,13 +120,13 @@ struct GeneralPreferencesView: View {
       }
       Section {
         let limits = PlaybackTapTiming.range
-        PreferenceSlider(value: tapDelay, title: "Single-tap delay",
+        PreferenceSlider(value: tapDelay, title: "Extra single-tap delay",
           range: Double(limits.lowerBound)...Double(limits.upperBound),
           step: Double(PlaybackTapTiming.stepMS), identifier: "playerTapDelay") { "\(Int($0.rounded())) ms" }
       } header: {
         Text("Player gestures")
       } footer: {
-        Text("At 0 ms, taps show or hide playback controls immediately and the double-tap shortcut is off. Swipe the landscape video to show or hide chat. A longer delay gives you more time to double-tap.")
+        Text("Swipe or double-tap the landscape video to show or hide chat. At zero, taps use normal iOS timing. A higher setting adds time before a single tap shows or hides playback controls.")
       }
     }
     .navigationTitle("General").navigationBarTitleDisplayMode(.inline)

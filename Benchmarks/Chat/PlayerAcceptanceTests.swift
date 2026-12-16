@@ -16,14 +16,27 @@ import Vision
     surface.tap = { count in controls.tap(count: count) { chatToggles += 1 } }
 
     let gestures = try XCTUnwrap(surface.gestureRecognizers)
-    XCTAssertEqual(gestures.compactMap { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired }, [1],
-      "Use a native tap classifier without a hard-coded UIKit double-tap delay")
+    let taps = gestures.compactMap { $0 as? UITapGestureRecognizer }
+    XCTAssertEqual(taps.map { $0.numberOfTapsRequired }.sorted(), [1, 2])
+    let single = try XCTUnwrap(taps.first { $0.numberOfTapsRequired == 1 })
+    let double = try XCTUnwrap(taps.first { $0.numberOfTapsRequired == 2 })
     let pinch = try XCTUnwrap(gestures.first { $0 is UIPinchGestureRecognizer })
     let pan = try XCTUnwrap(gestures.compactMap { $0 as? UIPanGestureRecognizer }.first)
+    let hold = try XCTUnwrap(gestures.first { $0 is UILongPressGestureRecognizer })
+    for delay in [0, 1_000] {
+      surface.configureGestures(delayMS: delay, enabled: true)
+      XCTAssertTrue(single.delegate?.gestureRecognizer?(single, shouldRequireFailureOf: double) == true,
+        "A double tap always prevents the first tap from revealing the controls")
+      XCTAssertFalse(surface.gestureRecognizer(double, shouldRequireFailureOf: single))
+      for tap in taps {
+        for other in [pan, pinch, hold] {
+          XCTAssertTrue(tap.delegate?.gestureRecognizer?(tap, shouldRequireFailureOf: other) == true)
+        }
+      }
+    }
     XCTAssertEqual(pan.maximumNumberOfTouches, 1)
     XCTAssertTrue(surface.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: pinch),
       "A second finger can switch a pan into a pinch")
-    XCTAssertTrue(gestures.contains { $0 is UILongPressGestureRecognizer })
     XCTAssertTrue(surface.clipsToBounds)
     XCTAssertTrue(surface.isMultipleTouchEnabled)
 

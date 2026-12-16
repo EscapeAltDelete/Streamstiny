@@ -5,7 +5,6 @@ import Observation
 @preconcurrency import Network
 import SwiftUI
 import UIKit
-import UIKit.UIGestureRecognizerSubclass
 
 @MainActor @Observable final class NativePlayback: NSObject, AVPictureInPictureControllerDelegate {
   private(set) var hls: HLSPlayback?
@@ -941,24 +940,12 @@ private struct NativeVideoLayer: UIViewRepresentable {
   }
 }
 
-// Observe the next touch as it starts, not just when another tap is
-// recognized. UIKit still rejects moved, held and multi-finger touches.
-private final class PlaybackTapRecognizer: UITapGestureRecognizer {
-  var contactBegan: ((UITouch?) -> Void)?
-
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    contactBegan?(touches.count == 1 ? touches.first : nil)
-    super.touchesBegan(touches, with: event)
-  }
-}
-
 final class VideoSurface: UIView, UIGestureRecognizerDelegate {
   var tap: ((Int) -> Void)?
   var hold: ((Bool) -> Void)?
   var toggleChatOnSwipe: (() -> Void)?
   private var tapDelayMS = PlaybackTapTiming.defaultDelayMS
   private var gesturesEnabled = true
-  private var tapSequence = PlaybackTapSequence()
   private var singleTap: Task<Void, Never>?
   private var holding = false
   private var panPurpose: VideoPanPurpose?
@@ -992,21 +979,13 @@ final class VideoSurface: UIView, UIGestureRecognizerDelegate {
     addGestureRecognizer(pinch)
     addGestureRecognizer(pan)
 
-    let tap = PlaybackTapRecognizer(target: self, action: #selector(tapped(_:)))
-    tap.contactBegan = { [weak self] touch in
-      guard let self else { return }
-      singleTap?.cancel()
-      singleTap = nil
-      if let touch, gesturesEnabled {
-        tapSequence.contactBegan(at: touch.timestamp, point: touch.location(in: self))
-      } else {
-        tapSequence = PlaybackTapSequence()
-      }
+    let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+    let double = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+    double.numberOfTapsRequired = 2
+    for tap in [single, double] {
+      tap.delegate = self
+      addGestureRecognizer(tap)
     }
-    tap.require(toFail: pan)
-    tap.require(toFail: pinch)
-    tap.require(toFail: press)
-    addGestureRecognizer(tap)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1049,6 +1028,27 @@ final class VideoSurface: UIView, UIGestureRecognizerDelegate {
     zoom.update(by: factor, around: focus, translation: translation, viewport: bounds.size, video: videoSize)
     picture.transform = CGAffineTransform(
       a: zoom.scale, b: 0, c: 0, d: zoom.scale, tx: zoom.offset.x, ty: zoom.offset.y)
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if (gestureRecognizer as? UITapGestureRecognizer)?.numberOfTapsRequired == 1 {
+      // Cancel the extra delay before a new contact turns into a swipe, pinch or hold.
+      cancelTap()
+    }
+    return true
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+    shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard let tap = gestureRecognizer as? UITapGestureRecognizer, tap.view === self,
+      otherGestureRecognizer.view === self else { return false }
+    if let otherTap = otherGestureRecognizer as? UITapGestureRecognizer {
+      // Give a double tap priority even if the app adds no extra delay.
+      return tap.numberOfTapsRequired == 1 && otherTap.numberOfTapsRequired == 2
+    }
+    return otherGestureRecognizer is UIPanGestureRecognizer
+      || otherGestureRecognizer is UIPinchGestureRecognizer
+      || otherGestureRecognizer is UILongPressGestureRecognizer
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -1110,22 +1110,21 @@ final class VideoSurface: UIView, UIGestureRecognizerDelegate {
 
   @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
     guard gesturesEnabled, window != nil, !holding, recognizer.state == .recognized else { return }
-    switch tapSequence.recognized(at: ProcessInfo.processInfo.systemUptime,
-      point: recognizer.location(in: self), delayMS: tapDelayMS) {
-    case .immediateSingle:
-      cancelTap()
-      tap?(1)
-    case .doubleTap:
+    cancelTap()
+    if recognizer.numberOfTapsRequired == 2 {
       tap?(2)
-    case .wait(let milliseconds):
-      singleTap?.cancel()
-      singleTap = Task { [weak self] in
-        do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
-        guard !Task.isCancelled, let self else { return }
-        singleTap = nil
-        guard gesturesEnabled, window != nil, !holding, tapSequence.confirmSingle() else { return }
-        tap?(1)
-      }
+      return
+    }
+    guard let delay = PlaybackTapTiming.extraDelay(tapDelayMS) else {
+      tap?(1)
+      return
+    }
+    singleTap = Task { [weak self] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard !Task.isCancelled, let self else { return }
+      singleTap = nil
+      guard gesturesEnabled, window != nil, !holding else { return }
+      tap?(1)
     }
   }
 
@@ -1143,7 +1142,6 @@ final class VideoSurface: UIView, UIGestureRecognizerDelegate {
   func cancelTap() {
     singleTap?.cancel()
     singleTap = nil
-    tapSequence = PlaybackTapSequence()
   }
 
   @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
