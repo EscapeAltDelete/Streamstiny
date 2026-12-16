@@ -130,6 +130,7 @@ private struct ChatPreferencesView: View {
   @AppStorage("showWhispersInChat") private var showWhispers = false
   @AppStorage("removedChatMessages") private var removedMessages = 1
   @AppStorage("previewChatImages") private var previewImages = false
+  @AppStorage("collapseChatPolls") private var collapsePolls = false
   @AppStorage("harshIgnore") private var harshIgnore = false
   @AppStorage("chatAutocomplete") private var autocomplete = true
   @AppStorage("focusChatMentions") private var focusMentions = false
@@ -142,6 +143,7 @@ private struct ChatPreferencesView: View {
       Section("Appearance") {
         Toggle("Show timestamps", isOn: $timestamps)
         Toggle("Show badges", isOn: Binding(get: { !hideFlairIcons }, set: { hideFlairIcons = !$0 }))
+        Toggle("Start polls collapsed", isOn: $collapsePolls)
         LabeledContent("Text size", value: "\(Int(fontSize))")
         Slider(value: $fontSize, in: 12...26, step: 1) { Text("Text size") }
       }

@@ -8,7 +8,7 @@
   const failedResources = new Set();
   const decoded = new Map(), resourceVersions = new Map();
   let manifest = [], manifestVersion = 0, favorites = new Set(), account = {}, mode = 'chat';
-  let search = '', pickerSignature = '', profileSignature = '', following = true;
+  let search = '', pickerFilter = '', pickerSignature = '', profileSignature = '', following = true;
   let active = true, animations = true, anchor = null, holding = false;
   let holdTimer = 0, startPoint = null;
   let recovery = 0, retryVersion = 0, chatRevision = 0;
@@ -106,6 +106,20 @@
     item.node.append(item.fragment); item.fragment = null; item.node.style.height = '';
     observe(item.node);
   }
+  // Ordinary scrolling moves one row across each boundary. Only enumerate
+  // that row's effects. For a large jump, batch the query into one style read.
+  function rowAnimations(items, visit) {
+    if (!items.size) return;
+    if (items.size === 1) {
+      const item = items.values().next().value;
+      for (const animation of item.node.getAnimations({ subtree: true })) visit(item, animation);
+      return;
+    }
+    for (const animation of content.getAnimations({ subtree: true })) {
+      const item = items.get(animation.effect.target.closest('[data-message]'));
+      if (item) visit(item, animation);
+    }
+  }
   const rows = new IntersectionObserver(entries => {
     const changes = [];
     for (const entry of entries) {
@@ -118,14 +132,11 @@
     // Preserve animated emote timing across row detachment and restoration.
     const saving = new Map();
     for (const { item, visible } of changes) if (!visible && item.seen) { item.times = new Map(); saving.set(item.node, item); }
-    if (saving.size) for (const animation of content.getAnimations({ subtree: true })) {
-      const item = saving.get(animation.effect.target.closest('[data-message]'));
-      if (item) {
-        const target = animation.effect.target;
-        if (!item.times.has(target)) item.times.set(target, new Map());
-        item.times.get(target).set(animation.animationName + ':' + (animation.effect.pseudoElement || ''), animation.currentTime);
-      }
-    }
+    rowAnimations(saving, (item, animation) => {
+      const target = animation.effect.target;
+      if (!item.times.has(target)) item.times.set(target, new Map());
+      item.times.get(target).set(animation.animationName + ':' + (animation.effect.pseudoElement || ''), animation.currentTime);
+    });
     for (const { item, visible, height } of changes) {
       if (visible) mountRow(item);
       else if (height > 0) {
@@ -137,17 +148,14 @@
     }
     const restoring = new Map();
     for (const { item, visible } of changes) if (visible && item.times) restoring.set(item.node, item);
-    if (restoring.size) for (const animation of content.getAnimations({ subtree: true })) {
-      const item = restoring.get(animation.effect.target.closest('[data-message]'));
-      if (item) {
-        const time = item.times.get(animation.effect.target)?.get(animation.animationName + ':' + (animation.effect.pseudoElement || ''));
-        if (time !== undefined) animation.currentTime = time;
-        else {
-          const end = animation.effect.getComputedTiming().endTime;
-          if (Number.isFinite(end)) animation.currentTime = end;
-        }
+    rowAnimations(restoring, (item, animation) => {
+      const time = item.times.get(animation.effect.target)?.get(animation.animationName + ':' + (animation.effect.pseudoElement || ''));
+      if (time !== undefined) animation.currentTime = time;
+      else {
+        const end = animation.effect.getComputedTiming().endTime;
+        if (Number.isFinite(end)) animation.currentTime = end;
       }
-    }
+    });
     for (const { item, visible } of changes) if (visible) {
       item.times = null; item.seen = true;
     }
@@ -159,37 +167,44 @@
     }
   }
 
-  function freeze(node) {
-    if (animations || !node.classList.contains('emote') || node.classList.contains('not-visible') || node.querySelector('canvas')) return;
-    const url = node.dataset.resource;
-    if (!url) return;
-    const image = new Image();
-    image.onload = () => {
-      if (animations || !node.isConnected || node.classList.contains('not-visible')) return;
-      const css = getComputedStyle(node);
-      const canvas = document.createElement('canvas');
-      const width = Math.ceil(node.getBoundingClientRect().width), height = Math.ceil(node.getBoundingClientRect().height);
-      if (!width || !height) return;
-      canvas.width = width; canvas.height = height;
-      const positions = css.backgroundPosition.split(' ');
-      const offset = (value, available) => value.endsWith('%') ? available * parseFloat(value) / 100 : parseFloat(value) || 0;
-      const size = css.backgroundSize.split(' ');
-      let imageWidth = image.naturalWidth, imageHeight = image.naturalHeight;
-      if (size[0] === 'contain' || size[0] === 'cover') {
-        const scale = Math[size[0] === 'contain' ? 'min' : 'max'](width / imageWidth, height / imageHeight);
-        imageWidth *= scale; imageHeight *= scale;
-      } else {
-        if (size[0] !== 'auto') imageWidth = offset(size[0], width);
-        if (size[1] && size[1] !== 'auto') imageHeight = offset(size[1], height);
-        else imageHeight *= imageWidth / image.naturalWidth;
-        if (size[0] === 'auto') imageWidth = image.naturalWidth * imageHeight / image.naturalHeight;
+  function freeze(node, image) {
+    if (animations || !node.classList.contains('emote') || !node.isConnected ||
+      node.classList.contains('not-visible') || node.querySelector('canvas')) return;
+    const key = node.dataset.resource;
+    if (!key) return;
+    // Share the existing visibility probe across all copies. A later switch to
+    // reduced motion needs one new probe, not one Image per element. No decoded
+    // image is pinned after drawing, and retries use the current resource URL.
+    if (!image) {
+      if (!decoded.get(key)?.image && !failedResources.has(key)) {
+        decoded.delete(key);
+        checkImage(key);
       }
-      // Canvas uses the default/first frame of an animated image, per HTML.
-      canvas.getContext('2d').drawImage(image, offset(positions[0], width - imageWidth), offset(positions[1], height - imageHeight), imageWidth, imageHeight);
-      canvas.setAttribute('aria-hidden', 'true');
-      node.append(canvas);
-    };
-    image.src = url;
+      return;
+    }
+    const css = getComputedStyle(node);
+    const canvas = document.createElement('canvas');
+    const bounds = node.getBoundingClientRect();
+    const width = Math.ceil(bounds.width), height = Math.ceil(bounds.height);
+    if (!width || !height) return;
+    canvas.width = width; canvas.height = height;
+    const positions = css.backgroundPosition.split(' ');
+    const offset = (value, available) => value.endsWith('%') ? available * parseFloat(value) / 100 : parseFloat(value) || 0;
+    const size = css.backgroundSize.split(' ');
+    let imageWidth = image.naturalWidth, imageHeight = image.naturalHeight;
+    if (size[0] === 'contain' || size[0] === 'cover') {
+      const scale = Math[size[0] === 'contain' ? 'min' : 'max'](width / imageWidth, height / imageHeight);
+      imageWidth *= scale; imageHeight *= scale;
+    } else {
+      if (size[0] !== 'auto') imageWidth = offset(size[0], width);
+      if (size[1] && size[1] !== 'auto') imageHeight = offset(size[1], height);
+      else imageHeight *= imageWidth / image.naturalWidth;
+      if (size[0] === 'auto') imageWidth = image.naturalWidth * imageHeight / image.naturalHeight;
+    }
+    // Canvas uses the default/first frame of an animated image, per HTML.
+    canvas.getContext('2d').drawImage(image, offset(positions[0], width - imageWidth), offset(positions[1], height - imageHeight), imageWidth, imageHeight);
+    canvas.setAttribute('aria-hidden', 'true');
+    node.append(canvas);
   }
   function loadPreview(node) {
     const key = node.dataset.resource, address = resourceVersions.get(key) || key;
@@ -199,6 +214,7 @@
   }
   function stopPreview(node) {
     if (node.tagName === 'IMG') { node.onload = node.onerror = null; node.removeAttribute('src'); }
+    else if (!animations) node.querySelector('canvas')?.remove();
   }
   const visibility = new IntersectionObserver(entries => {
     for (const entry of entries) {
@@ -217,7 +233,7 @@
       }
     }
   }, { rootMargin: '100px 0px' });
-  function imageResult(key, success) {
+  function imageResult(key, success, image) {
     if (!resources.has(key)) return;
     if (!success && !failedResources.has(key)) send({ action: 'assetFailure' });
     if (success) failedResources.delete(key); else failedResources.add(key);
@@ -225,7 +241,7 @@
       if (!success && !node.classList.contains('missing-asset')) stats.assetFailures++;
       node.classList.toggle('missing-asset', !success);
       if (node.classList.contains('flair')) node.textContent = success ? '' : node.getAttribute('aria-label');
-      if (success) freeze(node);
+      if (success) freeze(node, image);
     }
   }
   function checkImage(key) {
@@ -235,7 +251,7 @@
     const finish = success => {
       if (decoded.get(key) !== item) return;
       item.image = null; image.onload = image.onerror = null;
-      imageResult(key, success);
+      imageResult(key, success, image);
     };
     image.onload = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0);
     image.onerror = () => finish(false);
@@ -274,9 +290,8 @@
     // Native combo/pseudo-element styles can reference an additional image that
     // isn't the catalog's primary image. Keep those failures retryable too.
     if (!nodes) {
-      if (style.textContent.includes(key)) {
-        if (success) failedResources.delete(key); else failedResources.add(key);
-      }
+      if (success) failedResources.delete(key);
+      else if (style.textContent.includes(key)) failedResources.add(key);
       return;
     }
     if (!success) imageResult(key, false);
@@ -285,30 +300,27 @@
   function retryFailedAssets() {
     if (!failedResources.size) return;
     retryVersion++;
-    const previous = new Map();
-    const replacements = new Map([...failedResources].map(address => {
-      previous.set(address, resourceVersions.get(address) || address);
+    const replacements = new Map();
+    for (const address of failedResources) {
+      const previous = resourceVersions.get(address) || address;
       const url = new URL(address); url.searchParams.set('__streamstiny_retry', String(retryVersion));
       decoded.delete(address); resourceVersions.set(address, url.href);
-      return [address, url.href];
-    }));
+      replacements.set('url("' + previous + '")', 'url("' + url.href + '")');
+    }
     function repair(rules) {
       for (const rule of rules) {
         if (rule.cssRules) repair(rule.cssRules);
         if (!rule.style) continue;
         for (const property of Array.from(rule.style)) {
           const original = rule.style.getPropertyValue(property);
-          let value = original;
-          for (const [address, to] of replacements) {
-            const from = previous.get(address);
-            value = value.split('url("' + from + '")').join('url("' + to + '")');
-          }
+          if (!original.includes('url(')) continue;
+          const value = original.replace(/url\("[^"]*"\)/g, token => replacements.get(token) || token);
           if (value !== original) rule.style.setProperty(property, value, rule.style.getPropertyPriority(property));
         }
       }
     }
     repair(style.sheet.cssRules);
-    for (const [address, replacement] of replacements) for (const node of resources.get(address) || []) {
+    for (const address of failedResources) for (const node of resources.get(address) || []) {
       node.classList.remove('missing-asset');
       if (!node.classList.contains('not-visible')) {
         if (node.tagName === 'IMG') loadPreview(node); else checkImage(address);
@@ -478,20 +490,23 @@
         section.append(title, grid); content.append(section);
       }
       pickerSignature = signature;
+      pickerFilter = ''; // Fresh buttons are all visible.
       observe(content);
     }
     setSearch(search);
   }
   function setSearch(value) {
     search = String(value).toLowerCase();
+    if (pickerFilter === search) return;
+    pickerFilter = search;
     for (const section of content.querySelectorAll('section')) {
       let matches = 0;
       for (const node of section.querySelectorAll('.emote-item')) {
         const show = node.dataset.name.toLowerCase().includes(search);
-        node.hidden = !show;
+        if (node.hidden === show) node.hidden = !show;
         if (show) matches++;
       }
-      section.hidden = matches === 0;
+      if (section.hidden !== (matches === 0)) section.hidden = matches === 0;
     }
   }
   function update(data) {

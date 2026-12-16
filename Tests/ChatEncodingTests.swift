@@ -24,6 +24,53 @@ enum ChatEncodingTests {
     }
     print("Passed chat encoding, whisper recipient, Unicode, escaping, and length regressions")
     testChatOrder()
+    testComposer()
+    testSentHistory()
+  }
+
+  private static func testSentHistory() {
+    var history = ChatSentHistory()
+    history.record("a whisper", recipient: "Bob")
+    history.record("/w Bob a whisper", recipient: nil)
+    precondition(history.messages.isEmpty && history.move(older: true, draft: "") == nil)
+    for i in 1...21 { history.record("line \(i)", recipient: nil) }
+    history.record("line 21", recipient: nil)
+    precondition(history.messages.count == 20 && history.messages.first == "line 2")
+    precondition(history.move(older: true, draft: "unfinished") == nil)
+    precondition(history.move(older: true, draft: "") == "line 21")
+    precondition(history.move(older: true, draft: "line 21") == "line 20")
+    precondition(history.move(older: false, draft: "line 20") == "line 21")
+    precondition(history.move(older: false, draft: "line 21") == "" && history.recalled == nil)
+    _ = history.move(older: true, draft: "")
+    precondition(history.move(older: false, draft: "edited") == nil && history.recalled == nil)
+    print("Passed public sent-history limits, whisper exclusion, navigation and draft preservation")
+  }
+
+  private static func testComposer() {
+    let viewer = ChatUser(["nick": "viewer"])
+    let pollster = ChatUser(["nick": "pollster", "roles": ["POLLS"]])
+    let host = ChatUser(["nick": "host", "roles": ["HOST"]])
+    let mod = ChatUser(["nick": "mod", "roles": ["MODERATOR"]])
+    let ordinary = ChatComposer.completions("/", account: viewer, whisper: false)
+    precondition(ordinary.contains("/emotes") && ordinary.contains("/showpoll") && ordinary.contains("/w"))
+    precondition(!ordinary.contains("/pin") && !ordinary.contains("/poll") && !ordinary.contains("/host"))
+    precondition(ChatComposer.completions("/PO", account: pollster, whisper: false).contains("/poll"))
+    precondition(ChatComposer.completions("/ho", account: host, whisper: false) == ["/host"])
+    let moderator = ChatComposer.completions("/", account: mod, whisper: false)
+    precondition(moderator.contains("/pin") && moderator.contains("/poll") && moderator.contains("/host"))
+    precondition(Set(moderator).count == moderator.count)
+    precondition(ChatComposer.completions("/", account: mod, whisper: true) == ["/exit", "/me"])
+    precondition(ChatComposer.whisperAction(" /EXIT \n") == .exit)
+    precondition(ChatComposer.whisperAction("/ignore user") == .rejectCommand)
+    precondition(ChatComposer.whisperAction("/me waves") == .send)
+    precondition(ChatComposer.whisperAction("hello /exit") == .send)
+    precondition(!ChatComposer.confirmed([]) && !ChatComposer.confirmed(["no"]) && !ChatComposer.confirmed(["y", "no"]))
+    precondition(ChatComposer.confirmed(["YES"]) && ChatComposer.confirmed(["y"]))
+    let url = URL(string: "https://example.invalid/emote.png")!
+    precondition(ChatComposer.emoteList(["B": url, "A": url]) == "Emotes: A, B.")
+    precondition(ChatComposer.tagList(colors: ["bob": "red", "amy": "blue"], notes: ["bob": "note"])
+      == "amy (blue)\nbob (red) note")
+    print("Passed chat command roles, whisper handling, bulk confirmations and local list regressions")
   }
 
   private static func testChatOrder() {

@@ -142,6 +142,17 @@ struct ContentView: View {
     .onChange(of: chat.requestedReply) { _, nick in
       if let nick { chat.activeRecipient = nil; draft = nick + " "; chat.requestedReply = nil }
     }
+    .onChange(of: draft) { _, text in
+      if let recalled = chat.sentHistory.recalled, text != recalled { chat.sentHistory.endRecall() }
+    }
+    .onChange(of: chat.activeRecipient) { _, _ in
+      if chat.sentHistory.recalled == draft { draft = "" }
+      chat.sentHistory.endRecall()
+    }
+    .onChange(of: chat.identity) { _, _ in
+      if chat.sentHistory.recalled == draft { draft = "" }
+      chat.sentHistory = ChatSentHistory()
+    }
     .background(.black)
     .statusBarHidden(true)
     .persistentSystemOverlays(controls.visible ? .visible : .hidden)
@@ -159,9 +170,7 @@ struct ContentView: View {
         if let pinned = chat.pinned, chat.dismissedPin == pinned.id {
           Button { chat.dismissedPin = nil } label: { Image(systemName: "pin") }.accessibilityLabel("Show pinned message")
         }
-        if chat.poll != nil, !chat.pollVisible {
-          Button { chat.pollVisible = true } label: { Image(systemName: "chart.bar") }.accessibilityLabel("Show poll")
-        }
+        ChatPollRevealButton(chat: chat)
         Spacer()
         Button { chat.hideUnfocused.toggle() } label: {
           Image(systemName: "line.3.horizontal.decrease.circle")
@@ -189,7 +198,7 @@ struct ContentView: View {
         ChatPinView(message: pinned, chat: chat, emotes: emotes, fontSize: fontSize,
           onStream: { library.select($0) })
       }
-      if let poll = chat.poll, chat.pollVisible { ChatPollView(poll: poll, chat: chat) }
+      ChatPollView(chat: chat)
       if !chat.paidEvents.isEmpty {
         ChatEventBar(chat: chat, emotes: emotes, fontSize: fontSize, onStream: { library.select($0) })
       }
@@ -227,20 +236,41 @@ struct ContentView: View {
       }.padding(12)
       HStack {
         Button { emotePicker = true } label: { Image(systemName: "face.smiling") }.accessibilityLabel("Choose emote")
+        if chat.activeRecipient == nil, !sending, !chat.sentHistory.messages.isEmpty,
+          draft.isEmpty || chat.sentHistory.recalled == draft {
+          Button { recall(older: true) } label: { Image(systemName: "clock.arrow.circlepath") }
+            .accessibilityLabel("Recall previous message").keyboardShortcut(.upArrow, modifiers: .control)
+          if chat.sentHistory.recalled != nil {
+            Button { recall(older: false) } label: { Image(systemName: "arrow.down") }
+              .accessibilityLabel("Recall next message or clear").keyboardShortcut(.downArrow, modifiers: .control)
+          }
+        }
         if UserDefaults.standard.object(forKey: "chatAutocomplete") as? Bool ?? true {
-          ChatCompletionBar(draft: $draft, users: chat.users, emotes: emotes, account: chat.account)
+          ChatCompletionBar(draft: $draft, users: chat.users, emotes: emotes, account: chat.account,
+            whisper: chat.activeRecipient != nil, ignored: chat.ignored)
         }
       }.padding(.horizontal, 12).padding(.bottom, 6)
     }.background(Color(.systemBackground))
+  }
+
+  private func recall(older: Bool) {
+    if let text = chat.sentHistory.move(older: older, draft: draft) { draft = text }
   }
 
   private func send() {
     guard !sending else { return }
     let text = draft
     let target = chat.activeRecipient
+    if target != nil {
+      switch ChatComposer.whisperAction(text) {
+      case .exit: chat.activeRecipient = nil; draft = ""; return
+      case .rejectCommand: chat.error = "Use /exit to return to public chat before running commands."; return
+      case .send: break
+      }
+    }
     sending = true
     Task {
-      if await chat.send(text, recipient: target), draft == text { draft = "" }
+      if await chat.send(text, recipient: target, emoteCatalog: emotes.catalog), draft == text { draft = "" }
       sending = false
     }
   }

@@ -1,7 +1,7 @@
 import Foundation
 
 extension ChatStore {
-  @MainActor func command(_ raw: String) async throws -> Bool {
+  @MainActor func command(_ raw: String, emoteCatalog: [String: URL]) async throws -> Bool {
     let parts = raw.dropFirst().split(whereSeparator: { $0.isWhitespace }).map(String.init)
     guard let name = parts.first?.lowercased() else { return false }
     let args = Array(parts.dropFirst())
@@ -9,25 +9,47 @@ extension ChatStore {
     let target = args.first ?? ""
     switch name {
     case "help": system(Self.commandHelp)
+    case "emotes": system(ChatComposer.emoteList(emoteCatalog))
     case "ignore":
-      if args.isEmpty { system("Ignored: " + ignored.sorted().joined(separator: ", ")) }
-      else { for nick in args { ignore(nick) } }
-    case "unignore": for nick in args { unignore(nick) }
-    case "unignoreall": clearIgnored()
-    case "highlight", "unhighlight": for nick in args { highlight(nick, enabled: name == "highlight") }
+      if args.isEmpty { system(ignored.isEmpty ? "No ignored users." : "Ignored: " + ignored.sorted().joined(separator: ", ")) }
+      else {
+        guard !args.contains(where: { $0.lowercased() == account?.id || users[$0.lowercased()]?.roles.contains("BOT") == true }) else {
+          throw ChatInputError.invalidCommand("You can’t ignore yourself or a chat bot.")
+        }
+        replaceIgnored(Array(ignored.union(args.map { $0.lowercased() })))
+      }
+    case "unignore":
+      guard !args.isEmpty else { throw ChatInputError.invalidCommand("Usage: /unignore nick") }
+      replaceIgnored(Array(ignored.subtracting(args.map { $0.lowercased() })))
+    case "unignoreall", "untagall":
+      guard ChatComposer.confirmed(args) else { throw ChatInputError.invalidCommand("To confirm, type /\(name) yes.") }
+      if name == "unignoreall" { clearIgnored(); system("Ignore list cleared.") }
+      else { clearTags(); system("Tags cleared.") }
+    case "highlight", "unhighlight":
+      if args.isEmpty { system(highlighted.isEmpty ? "No highlighted users." : "Highlighted: " + highlighted.sorted().joined(separator: ", ")) }
+      else { for nick in args { highlight(nick, enabled: name == "highlight") } }
+    case "tag" where args.isEmpty, "untag" where args.isEmpty:
+      system(ChatComposer.tagList(colors: tagColors, notes: tags))
     case "tag":
+      let key = target.lowercased()
+      if args.count == 1, let color = tagColors[key] {
+        system(ChatComposer.tagList(colors: [key: color], notes: [key: tags[key] ?? ""]))
+        break
+      }
       guard args.count >= 2, Self.tagColorNames.contains(args[1].lowercased()) else { throw ChatInputError.invalidCommand("Usage: /tag nick color [note]") }
-      tag(target, text: args.dropFirst(2).joined(separator: " "), color: args[1].lowercased())
+      let note = args.count > 2 ? args.dropFirst(2).joined(separator: " ") : tags[key] ?? ""
+      tag(target, text: note, color: args[1].lowercased())
     case "untag": for nick in args { tag(nick, text: nil) }
-    case "untagall": for nick in Array(tags.keys) { tag(nick, text: nil) }
     case "clear": clearMessages()
     case "maxlines":
+      if args.isEmpty { system("Message limit: \(maximumMessages)"); break }
       guard let count = Int(target), (100...5000).contains(count) else {
         throw ChatInputError.invalidCommand("Usage: /maxlines 100–5000")
       }
       setMaximumMessages(count)
     case "timestampformat":
-      guard !text.isEmpty, text.count <= 80 else { throw ChatInputError.invalidCommand("Usage: /timestampformat HH:mm") }
+      if args.isEmpty { system("Current time format: " + (UserDefaults.standard.string(forKey: "chatTimestampFormat") ?? "HH:mm")); break }
+      guard text.count <= 80 else { throw ChatInputError.invalidCommand("Usage: /timestampformat HH:mm") }
       UserDefaults.standard.set(text, forKey: "chatTimestampFormat")
     case "connect": await restart()
     case "embed", "e": requestedSource = try StreamSource.parse(target)
@@ -72,13 +94,16 @@ extension ChatStore {
     case "reply", "r":
       guard let last = lastWhisperRecipient else { throw ChatInputError.invalidCommand("No whisper to reply to.") }
       if text.isEmpty { openConversation(last) } else { return await send(text, recipient: last) }
-    case "showpoll", "showvote": pollVisible = true
+    case "showpoll", "showvote":
+      guard poll != nil else { throw ChatInputError.invalidCommand("There has not been a poll yet.") }
+      showPoll()
     case "poll", "vote", "v", "spoll", "svote":
       guard account?.canPoll == true else { throw ChatInputError.invalidCommand("Your account cannot start polls.") }
-      guard poll == nil || poll?.ended == true else { throw ChatInputError.invalidCommand("A poll is already running.") }
+      guard poll?.isOpen() != true else { throw ChatInputError.invalidCommand("A poll is already running.") }
       try await transmit("STARTPOLL", ChatPollInput.parse(text, weighted: ["spoll", "svote"].contains(name)))
     case "pollstop", "votestop", "vs":
       guard account?.canPoll == true else { throw ChatInputError.invalidCommand("Your account cannot stop polls.") }
+      guard poll?.isOpen() == true else { throw ChatInputError.invalidCommand("No poll is running.") }
       try await transmit("STOPPOLL", [:])
     case "pin", "motd", "unpin", "unmotd", "broadcast", "mute", "unmute", "ban", "ipban", "unban", "subonly",
       "addphrase", "addban", "addmute", "removephrase", "removeban", "removemute", "deletephrase", "deleteban", "deletemute", "dphrase", "dban", "dmute", "reloadusers":
@@ -146,45 +171,12 @@ extension ChatStore {
 
   static let commandHelp = """
   /me action · /w nick message · /r message · /open nick · /exit
-  /ignore nick · /unignore nick · /unignoreall
-  /highlight nick · /unhighlight nick · /tag nick color [note] · /untag nick
+  /ignore [nick] · /unignore nick · /unignoreall yes
+  /highlight [nick] · /unhighlight nick · /tag [nick color [note]] · /untag nick · /untagall yes
   /stalk nick [limit] · /mentions [nick] [limit] · /baninfo
-  /showpoll · /poll question? option or option [30s] · /spoll · /pollstop
-  /clear · /help
+  /showpoll · /poll [--hidden] [--weighted] question? option or option [30s] · /spoll · /pollstop
+  /emotes · /clear · /help
   /embed URL · /postembed [URL] [message] · /maxlines 100–5000 · /timestampformat HH:mm
   Moderators: /pin, /unpin, /broadcast, /mute, /unmute, /ban, /ipban, /unban, /subonly, /addphrase, /removephrase.
   """
-}
-
-enum ChatPollInput {
-  static func duration(_ input: String) throws -> Double {
-    let units: [Character: Double] = ["s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800]
-    let multiplier = input.last.flatMap { units[$0] } ?? 1
-    let number = multiplier == 1 && input.last != "s" ? input : String(input.dropLast())
-    guard let value = Double(number), value.isFinite, value > 0, value * multiplier <= 604800 else {
-      throw ChatInputError.invalidCommand("Use a duration such as 30s, 5m, 1h, or 1d (up to 7 days).")
-    }
-    return value * multiplier
-  }
-  static func parse(_ input: String, weighted: Bool) throws -> [String: Any] {
-    var text = input
-    var seconds = 30.0
-    if let last = text.split(separator: " ").last, last.last == "s" || last.last == "m" {
-      if let value = try? duration(String(last)) {
-        seconds = value
-        text = String(text.dropLast(last.count)).trimmingCharacters(in: .whitespaces)
-      }
-    }
-    guard let split = text.firstIndex(of: "?") else {
-      throw ChatInputError.invalidCommand("Usage: /poll question? option or option [30s]")
-    }
-    let question = String(text[...split])
-    let rest = String(text[text.index(after: split)...]).trimmingCharacters(in: .whitespaces)
-    let options = rest.isEmpty ? ["Yes", "No"] : rest.replacingOccurrences(of: "(?i)\\bor\\b", with: "\n", options: .regularExpression)
-      .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-    guard question.count <= 500, (2...100).contains(options.count), options.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else {
-      throw ChatInputError.invalidCommand("Provide a question and at least two nonempty options separated by 'or'.")
-    }
-    return ["question": question, "options": options, "time": min(600, max(5, seconds)) * 1000, "weighted": weighted]
-  }
 }

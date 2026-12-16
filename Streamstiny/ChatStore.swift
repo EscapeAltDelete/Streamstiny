@@ -3,6 +3,7 @@ import Observation
 
 @MainActor @Observable final class ChatStore {
   private(set) var messages: [ChatMessage] = []
+  var sentHistory = ChatSentHistory()
   private(set) var connected = false
   private(set) var pinned: ChatMessage?
   private(set) var hasSession = DestinyAccount.hasSession
@@ -23,7 +24,8 @@ import Observation
   private var loadedHistory: [String: Int] = [:]
   private var privateGeneration = 0
   private var conversationOwner: String?
-  private(set) var votePending = false
+  private var pendingVote: UUID?
+  private var votePending: Bool { pendingVote != nil }
   private var voteTimeout: Task<Void, Never>?
   var activeRecipient: String?
   var filter = ""
@@ -49,6 +51,7 @@ import Observation
   var tagColors: [String: String] = UserDefaults.standard.dictionary(forKey: "chatTagColors") as? [String: String] ?? [:]
   var tags: [String: String] = UserDefaults.standard.dictionary(forKey: "chatTags") as? [String: String] ?? [:]
   private var pollExpiry: Task<Void, Never>?
+  private var pollDismissal: Task<Void, Never>?
   private var lastWhisper: String?
   var lastWhisperRecipient: String? { lastWhisper }
   var renderingRevision: Int {
@@ -162,8 +165,7 @@ import Observation
           // Reconnect with bounded backoff below.
         }
         self?.connected = false
-        self?.pollExpiry?.cancel()
-        self?.poll?.ended = true
+        self?.closePoll()
         await connection.disconnect()
         guard !Task.isCancelled, self?.retryAllowed == true else { break }
         failures = min(failures + 1, 6)
@@ -181,9 +183,8 @@ import Observation
     publisher?.cancel()
     pollExpiry?.cancel()
     eventExpiry?.cancel()
-    voteTimeout?.cancel()
-    votePending = false
-    poll?.ended = true
+    clearVote()
+    closePoll()
     await connection.disconnect()
     await worker?.value
     worker = nil
@@ -205,11 +206,11 @@ import Observation
     start()
   }
 
-  func send(_ text: String, recipient: String? = nil) async -> Bool {
+  func send(_ text: String, recipient: String? = nil, emoteCatalog: [String: URL] = [:]) async -> Bool {
     do {
       let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
       if recipient == nil, text.hasPrefix("/"), !text.hasPrefix("/me ") {
-        return try await command(text)
+        return try await command(text, emoteCatalog: emoteCatalog)
       }
       guard hasSession else { throw ChatInputError.loginRequired }
       guard connected else { throw ChatInputError.disconnected }
@@ -217,11 +218,11 @@ import Observation
       guard !banned, mutedUntil == nil || mutedUntil! <= Date() else {
         throw ChatInputError.invalidCommand(banned ? "You are banned from chat." : "You are temporarily muted.")
       }
-      if recipient == nil, let number = Int(text), let poll,
-        !poll.ended, (1...poll.options.count).contains(number) {
+      if recipient == nil, let number = poll?.choice(in: text) {
         return await vote(number)
       }
       let frame = try ChatProtocol.encode(text: text, recipient: recipient)
+      let sender = identity
       if let recipient { pendingWhispers.append((recipient, text)) }
       do { try await connection.send(frame) }
       catch {
@@ -230,6 +231,7 @@ import Observation
         }
         throw error
       }
+      if sender == identity { sentHistory.record(text, recipient: recipient) }
       return true
     } catch {
       self.error = error.localizedDescription
@@ -242,20 +244,91 @@ import Observation
     guard identity != nil else { throw ChatInputError.loginRequired }
     try await connection.send(ChatProtocol.frame(command, payload))
   }
+  func showPoll() {
+    pollDismissal?.cancel()
+    pollVisible = true
+  }
+
+  func canVote(in poll: ChatPoll) -> Bool {
+    hasSession && connected && identity != nil && !banned && (mutedUntil == nil || mutedUntil! <= Date())
+      && !votePending && poll.isOpen() && poll.canVote
+  }
+
   func vote(_ option: Int) async -> Bool {
-    guard let poll, !poll.ended, poll.ends > Date(), poll.canVote,
-      !votePending, (1...poll.options.count).contains(option) else { error = "You cannot vote in this poll."; return false }
-    votePending = true
+    guard let poll, canVote(in: poll), (1...poll.options.count).contains(option) else {
+      error = (self.poll?.myVote ?? 0) > 0 ? "You already voted in this poll." : "You cannot vote in this poll."
+      return false
+    }
+    let request = UUID()
+    pendingVote = request
     do {
       try await transmit("CASTVOTE", ["vote": String(option)])
-      voteTimeout?.cancel()
+      guard pendingVote == request else { return true }
       voteTimeout = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(10)) } catch { return }
-        self?.votePending = false
+        guard self?.pendingVote == request else { return }
+        self?.clearVote()
       }
       return true
-    } catch { votePending = false; self.error = error.localizedDescription; return false }
+    } catch {
+      if pendingVote == request {
+        clearVote()
+        self.error = error.localizedDescription
+      }
+      return false
+    }
   }
+
+  private func clearVote() {
+    pendingVote = nil
+    voteTimeout?.cancel()
+    voteTimeout = nil
+  }
+
+  private func startPoll(_ incoming: ChatPoll) {
+    let isNew = poll?.id != incoming.id
+    let shouldShow = isNew || poll?.ended == true
+    poll = incoming
+    if shouldShow { showPoll() }
+    clearVote()
+    if isNew && !replayingHistory {
+      let kind = incoming.weighted ? "Subscriber-weighted poll" : "Poll"
+      let numberHint = incoming.options.count == 1 ? "1" : "1–\(incoming.options.count)"
+      system("\(kind): \(incoming.question) Tap an option or type \(numberHint) to vote."
+        + (incoming.hidden ? " Results are hidden until voting ends." : ""))
+    }
+    pollExpiry?.cancel()
+    pollExpiry = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(max(0, incoming.ends.timeIntervalSinceNow))) } catch { return }
+      guard self?.poll?.id == incoming.id else { return }
+      self?.closePoll()
+    }
+  }
+
+  private func closePoll(_ result: ChatPoll.Result? = nil) {
+    guard let previous = poll, !previous.completed else { return }
+    var finished = previous
+    if let result { finished.finish(result) } else { finished.closeVoting() }
+    guard finished != previous else { return }
+    poll = finished
+    clearVote()
+    pollExpiry?.cancel()
+    if result != nil && !replayingHistory {
+      if let winner = finished.winner {
+        let percent = Int((finished.share(for: winner) * 100).rounded())
+        system("Poll ended. Option \(winner + 1), \(finished.options[winner]), won with \(percent)%.")
+      } else {
+        system(finished.showsResults && finished.total == 0 ? "Poll ended without any votes." : "Poll ended.")
+      }
+    }
+    pollDismissal?.cancel()
+    let id = finished.id
+    pollDismissal = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(7)) } catch { return }
+      if self?.poll?.id == id { self?.pollVisible = false }
+    }
+  }
+
   func dismissPinned() {
     dismissedPin = pinned?.id
     UserDefaults.standard.set(dismissedPin, forKey: "dismissedPin")
@@ -265,6 +338,7 @@ import Observation
     UserDefaults.standard.set(Array(ignored).sorted(), forKey: "ignoredUsers")
   }
   func clearMessages() { pending.removeAll(); buffer.clear(); messages = [] }
+  var maximumMessages: Int { buffer.capacity }
   func setMaximumMessages(_ count: Int) {
     let retained = buffer.messages
     buffer = MessageBuffer(capacity: min(5000, max(100, count)))
@@ -280,6 +354,14 @@ import Observation
     let key = nick.lowercased()
     tags[key] = text
     tagColors[key] = text == nil ? nil : color ?? tagColors[key] ?? "blue"
+    saveTags()
+  }
+  func clearTags() {
+    tags.removeAll()
+    tagColors.removeAll()
+    saveTags()
+  }
+  private func saveTags() {
     UserDefaults.standard.set(tags, forKey: "chatTags")
     UserDefaults.standard.set(tagColors, forKey: "chatTagColors")
   }
@@ -452,7 +534,7 @@ import Observation
     case .unspotlight(let key): spotlights.removeValue(forKey: key)
     case .removeEvent(let id): paidEvents.removeAll { $0.id == id }; scheduleEvents()
     case .error(let failure):
-      votePending = false; voteTimeout?.cancel()
+      clearVote()
       error = failure.message
       if let seconds = failure.muteSeconds, seconds.isFinite, seconds > 0 {
         setMuteExpiry(Date().addingTimeInterval(min(seconds, 604800)))
@@ -484,18 +566,14 @@ import Observation
       for user in joined where !user.nick.isEmpty { remember(user) }
       for nick in removed { users.removeValue(forKey: nick.lowercased()) }
     case .subOnly(let tier): subOnly = tier
-    case .poll(let poll):
-      self.poll = poll; pollVisible = true
-      votePending = false; voteTimeout?.cancel()
-      pollExpiry?.cancel()
-      pollExpiry = Task { [weak self] in
-        do { try await Task.sleep(for: .seconds(max(0, poll.ends.timeIntervalSinceNow))) } catch { return }
-        if self?.poll?.id == poll.id { self?.poll?.ended = true }
+    case .poll(let poll): startPoll(poll)
+    case .pollStop(let result): closePoll(result)
+    case .vote(let option, let quantity): poll?.recordVote(option: option, quantity: quantity)
+    case .voteCounted(let option):
+      if poll?.recordMyVote(option) == true {
+        clearVote()
+        if !replayingHistory { system("Your vote was counted.") }
       }
-    case .pollStop: poll?.ended = true; pollExpiry?.cancel(); votePending = false; voteTimeout?.cancel()
-    case .vote(let option, let quantity):
-      if let count = poll?.options.count, (1...count).contains(option) { poll?.totals[option - 1] += quantity }
-    case .voteCounted(let option): poll?.myVote = option; poll?.canVote = false; votePending = false; voteTimeout?.cancel()
     case .whisperSent:
       if !pendingWhispers.isEmpty {
         let sent = pendingWhispers.removeFirst()

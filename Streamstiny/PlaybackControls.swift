@@ -9,18 +9,15 @@ import Observation
   var menuPresented = false {
     didSet { if menuPresented { show() } else { arm() } }
   }
-  private var beforeFirstTap = false
   private var timer: Task<Void, Never>?
   private let timeout: Duration = .seconds(3)
 
   func tap(count: Int, doubleTapEnabled: Bool = true, toggleChat: () -> Void) {
-    if count % 2 == 1 || !doubleTapEnabled {
-      beforeFirstTap = visible
-      visible.toggle()
-    } else {
-      visible = beforeFirstTap
-      toggleChat()
-    }
+    // UIKit has already disambiguated the gesture. A double tap must never
+    // show, hide or extend the lifetime of the playback controls.
+    if count == 2, doubleTapEnabled { toggleChat() }
+    guard count == 1 else { return }
+    visible.toggle()
     arm()
   }
 
@@ -44,5 +41,41 @@ import Observation
       self?.visible = false
       self?.timer = nil
     }
+  }
+}
+
+// The offset and pinch focus are in points relative to the centre of the video
+// surface. Only the fitted picture can be panned, never the black letterbox.
+struct VideoZoom {
+  private(set) var scale: CGFloat = 1
+  private(set) var offset = CGPoint.zero
+
+  mutating func update(
+    by factor: CGFloat = 1, around focus: CGPoint = .zero, translation: CGPoint = .zero,
+    viewport: CGSize, video: CGSize
+  ) {
+    guard factor.isFinite, factor > 0, viewport.width > 0, viewport.height > 0,
+      focus.x.isFinite, focus.y.isFinite, translation.x.isFinite, translation.y.isFinite
+    else { return }
+    let next = min(4, max(1, scale * factor))
+    let ratio = next / scale
+    scale = next
+    guard next > 1 else { offset = .zero; return }
+
+    var fitted = viewport
+    if video.width > 0, video.height > 0, video.width.isFinite, video.height.isFinite {
+      let fit = min(viewport.width / video.width, viewport.height / video.height)
+      fitted = CGSize(width: video.width * fit, height: video.height * fit)
+    }
+    func clamp(_ value: CGFloat, _ overflow: CGFloat) -> CGFloat {
+      let limit = max(0, overflow / 2)
+      return min(limit, max(-limit, value))
+    }
+    // Keep the content under the fingers stationary as the scale changes.
+    let x = focus.x + (offset.x - focus.x) * ratio + translation.x
+    let y = focus.y + (offset.y - focus.y) * ratio + translation.y
+    offset = CGPoint(
+      x: clamp(x, fitted.width * next - viewport.width),
+      y: clamp(y, fitted.height * next - viewport.height))
   }
 }

@@ -2,14 +2,14 @@ name: Check build tooling
 on:
   push:
     branches: [main]
-    paths: ['scripts/**', '.github/workflows/**']
+    paths: ['scripts/**', '.github/workflows/**', 'Streamstiny/ChatRenderer.js', 'Streamstiny/ChatWebView.swift']
   pull_request:
     branches: [main]
-    paths: ['scripts/**', '.github/workflows/**']
+    paths: ['scripts/**', '.github/workflows/**', 'Streamstiny/ChatRenderer.js', 'Streamstiny/ChatWebView.swift']
 permissions:
   contents: read
 concurrency:
-  group: tooling-${{ github.head_ref || github.ref_name }}
+  group: tooling-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   check:
@@ -23,3 +23,16 @@ jobs:
       - run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           bash -n scripts/package.sh
+          bash -n scripts/test_playback.sh
+      # Reuse the runner's Chrome and cache only npm's integrity-checked tarballs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/renderer-npm/_cacache
+          key: renderer-npm-v1-${{ hashFiles('scripts/package-lock.json') }}
+      - name: Test chat window and emotes offline
+        run: |
+          npm ci --prefix scripts --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/renderer-npm"
+          CHROMIUM=$(command -v google-chrome)
+          export CHROMIUM
+          node scripts/test_chat_window.cjs
+          node scripts/test_chat_emotes.cjs

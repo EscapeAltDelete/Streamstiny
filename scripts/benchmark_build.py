@@ -41,7 +41,8 @@ def main():
         "-skipPackageUpdates", "-derivedDataPath", "build/device", "-jobs",
         subprocess.check_output(["sysctl", "-n", "hw.logicalcpu"], text=True).strip(),
         "-parallelizeTargets", "-showBuildTimingSummary", "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO",
-        "COMPILER_INDEX_STORE_ENABLE=NO", "MARKETING_VERSION=0.0.1", "CURRENT_PROJECT_VERSION=1",
+        "COMPILER_INDEX_STORE_ENABLE=NO", "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
+        "SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO", "MARKETING_VERSION=0.0.1", "CURRENT_PROJECT_VERSION=1",
     ]
     results = {
         "label": args.label, "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),

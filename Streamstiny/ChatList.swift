@@ -253,7 +253,8 @@ struct ChatList: UIViewRepresentable {
           image: UIImage(systemName: "highlighter")) { _ in
           chat.highlight(message.nick, enabled: !chat.highlighted.contains(message.nick.lowercased()))
         })
-        if chat.account?.moderator == true {
+        // Private messages and local command results must never be published through moderator actions.
+        if chat.account?.moderator == true, message.kind == "MSG", !message.whisper {
           let key = message.spotlightIdentity
           let spotlighted = chat.spotlights[key] != nil
           actions.append(UIAction(title: spotlighted ? "Remove spotlight" : "Spotlight message", image: UIImage(systemName: "sparkles")) { _ in

@@ -56,10 +56,12 @@ import Foundation
     let external = HLSVariant(url: ranked[1].url, width: 3840, height: 2160, bandwidth: 9000000, frameRate: 60, externalMedia: true)
     precondition(external.playbackURL(master: base) == base, "Keep alternate audio on its master")
     try ChatEncodingTests.run()
+    try ChatPollTests.run()
     try await ChatAssetsTests.run()
     ChatImageFormatTests.run()
     TwitchPlaybackTests.run()
     LowLatencyTests.run()
+    PlaybackGestureTests.run()
     precondition([0, 1, 2].compactMap { PlaybackStatus.retryDelay(attempt: $0) } == [1, 2, 4])
     precondition(PlaybackStatus.retryDelay(attempt: 3) == nil && PlaybackStatus.retryDelay(attempt: -1) == nil)
     for code in [403, 404, 408, 429, 500, 502, 503, 504] {
