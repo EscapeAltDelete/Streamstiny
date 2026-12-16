@@ -37,27 +37,34 @@ enum PlaybackGestureTests {
   }
 
   private static func tapTiming() {
-    precondition(PlaybackTapTiming.normalized(.min) == 250 && PlaybackTapTiming.normalized(.max) == 500)
+    precondition(PlaybackTapTiming.normalized(.min) == 0 && PlaybackTapTiming.normalized(.max) == 1_000)
+    precondition(PlaybackTapTiming.seconds(0) == 0 && PlaybackTapTiming.seconds(1_000) == 1)
     precondition(PlaybackTapTiming.normalized(319) == 325)
     precondition(PlaybackTapTiming.seconds(PlaybackTapTiming.defaultDelayMS) == 0.3)
 
     let point = CGPoint(x: 80, y: 120)
     var taps = PlaybackTapSequence()
+    for time in [0.1, 0.2] {
+      taps.contactBegan(at: time - 0.04, point: point)
+      precondition(taps.recognized(at: time, point: point, delayMS: 0) == .immediateSingle,
+        "0 ms never waits or groups physical taps")
+      precondition(!taps.confirmSingle(), "Immediate taps leave no timer to fire later")
+    }
     taps.contactBegan(at: 0.9, point: point)
     precondition(taps.recognized(at: 1.0, point: point, delayMS: 250) == .wait(milliseconds: 250))
     precondition(taps.confirmSingle(), "An isolated tap is actionable when its scheduled delay expires")
     precondition(!taps.confirmSingle(), "A single tap cannot fire twice")
 
-    // A second touch 350 ms later is inside the longer setting but outside
+    // A second touch 950 ms later is inside the longer setting but outside
     // the shorter one. The short delay would already have produced a single.
-    for delay in [250, 500] {
+    for delay in [250, 1_000] {
       taps.contactBegan(at: 1.9, point: point)
       precondition(taps.recognized(at: 2.0, point: point, delayMS: delay) == .wait(milliseconds: delay))
       if delay == 250 { precondition(taps.confirmSingle()) }
-      taps.contactBegan(at: 2.35, point: point)
+      taps.contactBegan(at: 2.95, point: point)
       precondition(!taps.confirmSingle(), "The first timer must not fire once a second finger goes down")
-      let decision = taps.recognized(at: 2.52, point: point, delayMS: delay)
-      precondition(decision == (delay == 500 ? .doubleTap : .wait(milliseconds: delay)),
+      let decision = taps.recognized(at: 3.10, point: point, delayMS: delay)
+      precondition(decision == (delay == 1_000 ? .doubleTap : .wait(milliseconds: delay)),
         "Classify by when the second tap starts, even if it ends beyond the window")
       if delay == 250 { precondition(taps.confirmSingle()) }
       else { precondition(!taps.confirmSingle(), "A double tap must not leak a single") }
@@ -76,18 +83,14 @@ enum PlaybackGestureTests {
   }
 
   private static func chatSwipe() {
-    let rightChat = ChatOpeningSwipe.direction(landscape: true, chatVisible: false, chatOnLeft: false)
-    let leftChat = ChatOpeningSwipe.direction(landscape: true, chatVisible: false, chatOnLeft: true)
-    precondition(rightChat == .leftward && leftChat == .rightward)
-    precondition(ChatOpeningSwipe.direction(landscape: false, chatVisible: false, chatOnLeft: false) == nil)
-    precondition(ChatOpeningSwipe.direction(landscape: true, chatVisible: true, chatOnLeft: true) == nil)
-    precondition(rightChat?.opensChat(translation: CGPoint(x: -70, y: 12), zoomScale: 1) == true)
-    precondition(leftChat?.opensChat(translation: CGPoint(x: 70, y: -12), zoomScale: 1) == true)
-    precondition(rightChat?.opensChat(translation: CGPoint(x: 70, y: 12), zoomScale: 1) == false)
-    precondition(rightChat?.opensChat(translation: CGPoint(x: -12, y: 80), zoomScale: 1) == false)
-    precondition(rightChat?.opensChat(translation: CGPoint(x: -70, y: 65), zoomScale: 1) == false)
-    precondition(rightChat?.opensChat(translation: CGPoint(x: -20, y: 0), zoomScale: 1) == false)
-    precondition(rightChat?.opensChat(translation: CGPoint(x: -70, y: 12), zoomScale: 2) == false,
-      "A swipe pans the zoomed picture instead of opening chat")
+    // At recognition time only player mode and zoom matter. Neither starting
+    // coordinates, direction nor chat visibility are inputs to this policy.
+    for scale: CGFloat in [1, 2, 4] {
+      precondition(VideoPanPurpose.started(chatSwipeEnabled: true, zoomScale: scale) == .toggleChat,
+        "A landscape video swipe always toggles chat, even if zoomed")
+    }
+    precondition(VideoPanPurpose.started(chatSwipeEnabled: false, zoomScale: 1) == nil)
+    precondition(VideoPanPurpose.started(chatSwipeEnabled: false, zoomScale: 2) == .movePicture,
+      "Portrait retains one-finger picture panning")
   }
 }

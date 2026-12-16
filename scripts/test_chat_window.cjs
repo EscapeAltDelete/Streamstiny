@@ -25,7 +25,7 @@ const assert = require('node:assert/strict');
         const ids = rows => rows.map(row => row.id);
         const old = Array.from({ length: count }, (_, i) => make(i));
         const combo = old.at(-1);
-        Object.assign(combo, { combo: 2, comboGroup: 'x', html: 'Test <span class="combo"></span>' });
+        Object.assign(combo, { combo: 2, comboGroup: 'x', classes: 'msg-chat msg-emote' });
         const incoming = Array.from({ length: 10 }, (_, i) => make(count + i));
         const next = ids(old.slice(10).concat(incoming));
         const delta = { count, tail: combo.id, remove: ids(old.slice(0, 10)), append: ids(incoming) };
@@ -120,7 +120,78 @@ const assert = require('node:assert/strict');
     assert(recovery.untouched && recovery.resync === 3, 'Reject stale deltas before mutating rows');
     assert.deepEqual(recovery.reordered, ['new', 'm-15', 'append']);
     assert(recovery.empty);
+
+    const promoted = await page.evaluate(() => {
+      const id = 'combo-fixture';
+      const html = '<time class="time">19:00</time> <span class="byline"><span class="features">VIP</span> ' +
+        '<a class="user">FirstSender</a><span class="ctrl">: </span><span class="tag">[Friend]</span></span>' +
+        '<span class="text"><div class="emote combo">Wave</div></span>';
+      const row = (combo, comboGroup = 'x2') => ({
+        id, html, combo, comboGroup, username: 'firstsender',
+        classes: combo > 1 ? 'msg-chat msg-emote' : 'msg-chat msg-user',
+        accessibility: combo > 1 ? combo + '-message Wave combo' : 'FirstSender: Wave',
+      });
+      ChatRenderer.update({ revision: 9, ids: [id], records: [row(1)] });
+      const node = document.querySelector('[data-message="' + id + '"]');
+      const emote = node.querySelector('.emote'), byline = node.querySelector('.byline');
+      const shown = byline.getBoundingClientRect().width > 0 && node.lastElementChild.className === 'text';
+      const animation = emote.animate([{ opacity: 1 }, { opacity: 0.5 }], 10000);
+      animation.pause(); animation.currentTime = 1250;
+      const replacements = ChatRenderer.metrics().replaced;
+
+      ChatRenderer.update({ revision: 10, records: [row(2)] });
+      const counter = node.lastElementChild;
+      const bylineHidden = getComputedStyle(byline).display === 'none' &&
+        [...byline.children].every(child => child.getClientRects().length === 0);
+      const two = counter.textContent === '2× combo';
+      ChatRenderer.update({ revision: 11, records: [row(5, 'x5')] });
+      emote.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const menu = events.findLast(event => event.action === 'menu');
+      window.comboFixture = { id, row, node, emote, byline };
+
+      return {
+        shown, bylineHidden, two,
+        five: counter === node.lastElementChild && counter.textContent === '5× combo' &&
+          node.dataset.combo === '5' && node.dataset.comboGroup === 'x5',
+        keptEmote: node.querySelector('.emote') === emote && emote.textContent === 'Wave' &&
+          emote.getAnimations()[0] === animation && animation.currentTime === 1250,
+        keptRow: node.isConnected && ChatRenderer.metrics().replaced === replacements,
+        menu: menu.id === id && node.dataset.username === 'firstsender',
+      };
+    });
+    for (const [key, passed] of Object.entries(promoted)) assert(passed, 'Combo promotion: ' + key);
+    const narration = await page.locator('[data-message="combo-fixture"]').ariaSnapshot();
+    assert.match(narration, /5-message Wave combo/);
+    assert.doesNotMatch(narration, /FirstSender|VIP|Friend/);
+    const demoted = await page.evaluate(() => {
+      const { id, row, node, emote, byline } = window.comboFixture;
+      ChatRenderer.update({ revision: 12, records: [row(1)] });
+      return node.isConnected && node.querySelector('.emote') === emote &&
+        node.lastElementChild.className === 'text' && !node.hasAttribute('data-combo') &&
+        getComputedStyle(byline).display !== 'none' && node.getAttribute('aria-label') === 'FirstSender: Wave';
+    });
+    assert(demoted, 'Turning a combo back into a single row restores the author without replacing the emote');
+
+    await page.evaluate(() => {
+      const { row } = window.comboFixture;
+      const tail = Array.from({ length: 100 }, (_, i) => ({
+        id: 'later-' + i, html: 'Filler', classes: 'msg-chat msg-user', username: 'test', accessibility: 'test',
+      }));
+      const records = [row(3), ...tail];
+      ChatRenderer.update({ revision: 13, records, ids: records.map(item => item.id) });
+      scrollTo(0, document.scrollingElement.scrollHeight);
+    });
+    await page.waitForFunction(() => !window.comboFixture.emote.isConnected);
+    await page.evaluate(() => {
+      ChatRenderer.update({ revision: 14, records: [window.comboFixture.row(4)] });
+      scrollTo(0, 0);
+    });
+    await page.waitForFunction(() => {
+      const { node, emote } = window.comboFixture;
+      return emote.isConnected && node.lastElementChild.textContent === '4× combo';
+    });
+
     assert.deepEqual(errors, []);
-    console.log('Passed chat window, scroll, combo, resync, reorder and reset regressions');
+    console.log('Passed chat window, scroll, combo visibility and animation, resync, reorder and reset regressions');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

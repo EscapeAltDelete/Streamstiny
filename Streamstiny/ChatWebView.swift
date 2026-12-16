@@ -58,7 +58,9 @@ import OSLog
       .time {font-size:.8em;color:GrayText;margin-right:5px}
       .features {display:inline-flex;vertical-align:text-top;align-items:center;gap:3px}
       .flair {display:inline-block;flex-shrink:0;text-indent:-999em;overflow:hidden}
-      .user {font-weight:600;color:#59aeea;text-decoration:none}
+      .user {font-weight:600;color:CanvasText;text-decoration:none}
+      /* Destiny.gg's default username color in its dark theme. */
+      @media (prefers-color-scheme: dark) {.user {color:#dcdcdc}}
       .ctrl {white-space:pre} .action .text {font-style:italic}
       .announcement {width:1em;height:1em;vertical-align:middle} .removed .text {color:GrayText}
       .text {white-space:pre-wrap} .green .text {color:#38a34a}
@@ -66,14 +68,17 @@ import OSLog
       .emote {display:inline-block;position:relative;overflow:hidden;text-indent:-999em;white-space:nowrap}
       .not-visible,.not-visible::before,.not-visible::after {background-image:none!important;animation-play-state:paused!important}
       .paused .emote,.paused .emote::before,.paused .emote::after {animation-play-state:paused!important}
-      .paused .user,.static-emotes .user {animation-play-state:paused!important}
+      .paused .user {animation-play-state:paused!important}
+      .static-emotes .user {animation:none!important}
       .static-emotes .emote,.static-emotes .emote::before,.static-emotes .emote::after {animation:none!important}
       .static-emotes .emote {background-image:none!important}
       .emote canvas {position:absolute;left:0;top:0;text-indent:0}
       .hide-badges .features {display:none}
       .missing-asset {background-image:none!important;text-indent:0!important;color:GrayText;min-width:1em;overflow:visible!important;width:auto!important}
       .missing-asset,.missing-asset::before,.missing-asset::after {background-image:none!important;animation-play-state:paused!important}
-      .combo {color:#eb942d;font-size:.85em} .preview {display:block;max-width:200px;max-height:120px;object-fit:contain}
+      .msg-emote > .byline {display:none}
+      .msg-emote > .combo {color:#eb942d;font-size:.85em;margin-inline-start:.35em}
+      .preview {display:block;max-width:200px;max-height:120px;object-fit:contain}
       .picker {padding:8px} h2 {font-size:.8125em;font-weight:500;color:GrayText;margin:10px 4px}
       .emote-group {display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:4px}
       .emote-item {display:flex;min-width:0;height:78px;align-items:center;justify-content:center;flex-direction:column;gap:6px;background:none;border:0;color:inherit;-webkit-touch-callout:none}

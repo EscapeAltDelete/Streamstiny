@@ -46,7 +46,7 @@ import Observation
 
 enum PlaybackTapTiming {
   static let preferenceKey = "playerTapDelayMS"
-  static let range = 250...500
+  static let range = 0...1_000
   static let defaultDelayMS = 300
   static let stepMS = 25
 
@@ -64,7 +64,7 @@ enum PlaybackTapTiming {
 // UIKit validates each tap; this pairs consecutive validated taps without
 // relying on UITapGestureRecognizer's fixed, system double-tap window.
 struct PlaybackTapSequence {
-  enum Decision: Equatable { case wait(milliseconds: Int), doubleTap }
+  enum Decision: Equatable { case immediateSingle, wait(milliseconds: Int), doubleTap }
 
   private struct PendingTap {
     let point: CGPoint
@@ -87,11 +87,16 @@ struct PlaybackTapSequence {
   }
 
   mutating func recognized(at time: TimeInterval, point: CGPoint, delayMS: Int) -> Decision {
+    let delay = PlaybackTapTiming.normalized(delayMS)
+    guard delay > 0 else {
+      // Respond without scheduling any wait and do not pair taps at 0 ms.
+      self = PlaybackTapSequence()
+      return .immediateSingle
+    }
     if possibleDoubleTap {
       possibleDoubleTap = false
       return .doubleTap
     }
-    let delay = PlaybackTapTiming.normalized(delayMS)
     pending = PendingTap(point: point, time: time, deadline: time + PlaybackTapTiming.seconds(delay))
     return .wait(milliseconds: delay)
   }
@@ -103,18 +108,12 @@ struct PlaybackTapSequence {
   }
 }
 
-enum ChatOpeningSwipe {
-  case leftward, rightward
+enum VideoPanPurpose {
+  case toggleChat, movePicture
 
-  static func direction(landscape: Bool, chatVisible: Bool, chatOnLeft: Bool) -> Self? {
-    guard landscape, !chatVisible else { return nil }
-    return chatOnLeft ? .rightward : .leftward
-  }
-
-  func opensChat(translation: CGPoint, zoomScale: CGFloat) -> Bool {
-    guard zoomScale == 1 else { return false }
-    let inward = self == .leftward ? -translation.x : translation.x
-    return inward >= 44 && inward > abs(translation.y) * 1.5
+  static func started(chatSwipeEnabled: Bool, zoomScale: CGFloat) -> Self? {
+    if chatSwipeEnabled { return .toggleChat }
+    return zoomScale > 1 ? .movePicture : nil
   }
 }
 

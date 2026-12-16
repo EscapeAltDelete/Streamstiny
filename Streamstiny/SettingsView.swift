@@ -126,7 +126,7 @@ struct GeneralPreferencesView: View {
       } header: {
         Text("Player gestures")
       } footer: {
-        Text("A shorter delay makes the playback controls respond sooner. A longer delay gives you more time to double-tap.")
+        Text("At 0 ms, taps show or hide playback controls immediately and the double-tap shortcut is off. Swipe the landscape video to show or hide chat. A longer delay gives you more time to double-tap.")
       }
     }
     .navigationTitle("General").navigationBarTitleDisplayMode(.inline)

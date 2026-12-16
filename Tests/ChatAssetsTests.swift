@@ -138,6 +138,28 @@ enum ChatAssetsTests {
     precondition(ChatAssetConfiguration.proxied(URL(string: "javascript:alert(1)")!) == nil)
     let hiddenFlair = try JSONDecoder().decode(ChatFlair.self, from: Data(#"{"name":"flair25","label":"Hidden","priority":50,"hidden":true,"image":[{"url":null,"width":0,"height":0}]}"#.utf8))
     precondition(ChatHTML.flair(hiddenFlair).isEmpty, "Native hidden flairs can legitimately have no image URL")
+    let colorFlairs = try JSONDecoder().decode([ChatFlair].self, from: Data("""
+      [
+        {"name":"moderator","label":"Moderator","priority":127,"hidden":true,"color":"#DB4C1C"},
+        {"name":"subscriber","label":"Subscriber","priority":9,"hidden":true,"color":"#59AEEA"},
+        {"name":"flair25","label":"Badge only","priority":2,"hidden":false},
+        {"name":"flair1","label":"Tier 2","priority":6,"hidden":true,"color":"#2ADDC8"},
+        {"name":"flair42","label":"Tier 5","priority":3,"hidden":true,"rainbowColor":true},
+        {"name":"admin","label":"Admin","priority":1,"hidden":true,"color":"#EE1F1F"}
+      ]
+      """.utf8)).sorted { $0.priority < $1.priority }
+    func username(_ features: [String], tagColor: String? = nil) -> String {
+      ChatHTML.username("A<B", features: features, prioritizedFlairs: colorFlairs, tagColor: tagColor)
+    }
+    precondition(username([]) == #"<a class="user">A&lt;B</a>"#)
+    precondition(username(["subscriber"]).contains(#"class="user subscriber""#))
+    precondition(username(["moderator"]).contains(#"class="user moderator""#))
+    precondition(username(["subscriber", "flair25", "flair1", "moderator"]).contains(#"class="user flair1""#))
+    precondition(username(["flair1", "flair42"]).contains(#"class="user flair42""#))
+    precondition(username(["flair42", "admin"]).contains(#"class="user admin""#))
+    let presentation = ChatUser(["nick": "A<B", "roles": ["ADMIN"], "subscription": ["tier": 5]])
+    precondition(username(presentation.features) == username([]), "A role or subscription level is not a color flair")
+    precondition(username(["flair42"], tagColor: "#34c759") == #"<a class="user" style="color:#34c759">A&lt;B</a>"#)
     let emote = try JSONDecoder().decode(Emote.self, from: Data(#"{"prefix":"Member","image":[{"url":"https://r2cdn.destiny.gg/emotes/member.png"}],"minimumSubTier":0,"patreonOnly":true}"#.utf8))
     precondition(!emote.allows(nil) && !emote.allows(ChatUser(["subscription": ["tier": 5]])))
     precondition(emote.allows(ChatUser(["patreonMember": true])) && emote.allows(ChatUser(["roles": ["PROTECTED"]])))

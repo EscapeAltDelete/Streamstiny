@@ -18,8 +18,11 @@ import Vision
     let gestures = try XCTUnwrap(surface.gestureRecognizers)
     XCTAssertEqual(gestures.compactMap { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired }, [1],
       "Use a native tap classifier without a hard-coded UIKit double-tap delay")
-    XCTAssertTrue(gestures.contains { $0 is UIPinchGestureRecognizer })
-    XCTAssertTrue(gestures.contains { ($0 as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 1 })
+    let pinch = try XCTUnwrap(gestures.first { $0 is UIPinchGestureRecognizer })
+    let pan = try XCTUnwrap(gestures.compactMap { $0 as? UIPanGestureRecognizer }.first)
+    XCTAssertEqual(pan.maximumNumberOfTouches, 1)
+    XCTAssertTrue(surface.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: pinch),
+      "A second finger can switch a pan into a pinch")
     XCTAssertTrue(gestures.contains { $0 is UILongPressGestureRecognizer })
     XCTAssertTrue(surface.clipsToBounds)
     XCTAssertTrue(surface.isMultipleTouchEnabled)
@@ -50,7 +53,7 @@ import Vision
     surface.configureGestures(delayMS: 500, enabled: false)
     XCTAssertFalse(surface.accessibilityActivate())
     XCTAssertFalse(controls.visible, "An inactive or covered surface cannot show playback controls")
-    surface.configureGestures(delayMS: 500, enabled: true)
+    surface.configureGestures(delayMS: 0, enabled: true)
     XCTAssertTrue(surface.accessibilityActivate(), "VoiceOver activates controls directly without waiting for another tap")
     XCTAssertTrue(controls.visible)
     XCTAssertEqual(chatToggles, 1)
@@ -174,7 +177,7 @@ import Vision
     let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
     // This manually hosted controller has no SwiftUI Scene ancestor.
     func player(obscured: Bool = false, phase: ScenePhase = .active) -> some View {
-      PlayerView(source: source, doubleTapEnabled: false, playback: playback, controls: controls,
+      PlayerView(source: source, chatGesturesEnabled: false, playback: playback, controls: controls,
         library: library, statisticsObscured: obscured, addStream: {}, toggleChat: {})
         .environment(\.scenePhase, phase)
     }
@@ -311,6 +314,12 @@ import Vision
     let reopened = try await labels(name: "general-saved-tap-delay")
     XCTAssertTrue(reopened.contains("475 ms"), reopened)
     XCTAssertEqual(defaults.integer(forKey: key), 475)
+    for endpoint in [0, 1_000] {
+      defaults.set(endpoint, forKey: key)
+      let shown = try await labels(name: "general-tap-delay-\(endpoint)")
+      XCTAssertTrue(shown.contains("\(endpoint) ms"), shown)
+      XCTAssertEqual(defaults.integer(forKey: key), endpoint)
+    }
   }
 
   func testAngelThumpStatisticsAndRecovery() async throws {
@@ -333,7 +342,7 @@ import Vision
     XCTAssertNil(playback.bitrate, "A closed menu performs no bitrate-specific updates")
     let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
     let controls = PlaybackControls()
-    let host = UIHostingController(rootView: PlayerView(source: source, doubleTapEnabled: false,
+    let host = UIHostingController(rootView: PlayerView(source: source, chatGesturesEnabled: false,
       playback: playback, controls: controls, library: StreamLibrary(), addStream: {}, toggleChat: {}).environment(\.scenePhase, .active))
     window.rootViewController = host; window.makeKeyAndVisible(); host.view.layoutIfNeeded()
     try await Task.sleep(for: .milliseconds(300))

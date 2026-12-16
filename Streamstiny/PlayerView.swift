@@ -629,13 +629,11 @@ private final class PlaybackCommandTarget {
 struct PlayerView: View {
   let source: StreamSource
   var blocked: String? = nil
-  let doubleTapEnabled: Bool
+  let chatGesturesEnabled: Bool
   let playback: NativePlayback
   let controls: PlaybackControls
   let library: StreamLibrary
   var statisticsObscured = false
-  var chatOpeningSwipe: ChatOpeningSwipe? = nil
-  var openChat: () -> Void = {}
   let addStream: () -> Void
   let toggleChat: () -> Void
   @Environment(\.scenePhase) private var scenePhase
@@ -656,12 +654,11 @@ struct PlayerView: View {
         playback: playback, sourceID: source.id,
         tapDelayMS: tapDelayMS, gesturesEnabled: gesturesEnabled,
         tap: { count in
-          controls.tap(count: count, doubleTapEnabled: doubleTapEnabled, toggleChat: toggleChat)
+          controls.tap(count: count, doubleTapEnabled: chatGesturesEnabled, toggleChat: toggleChat)
         },
         hold: { active in
           if active { playback.beginCatchUp() } else { playback.endCatchUp() }
-        }, doubleTapEnabled: doubleTapEnabled,
-        chatOpeningSwipe: chatOpeningSwipe, openChat: openChat
+        }, toggleChatOnSwipe: chatGesturesEnabled ? toggleChat : nil
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       if playback.playbackRate > 1,
@@ -910,9 +907,7 @@ private struct NativeVideoLayer: UIViewRepresentable {
   let gesturesEnabled: Bool
   let tap: (Int) -> Void
   let hold: (Bool) -> Void
-  let doubleTapEnabled: Bool
-  let chatOpeningSwipe: ChatOpeningSwipe?
-  let openChat: () -> Void
+  let toggleChatOnSwipe: (() -> Void)?
   func makeCoordinator() -> NativePlayback { playback }
   func makeUIView(context: Context) -> VideoSurface {
     let view = VideoSurface()
@@ -931,17 +926,16 @@ private struct NativeVideoLayer: UIViewRepresentable {
     view.setRenderingView(engine?.view, sourceID: sourceID, videoSize: engine?.naturalSize ?? .zero)
     view.tap = tap
     view.hold = hold
-    view.openChat = openChat
-    view.chatOpeningSwipe = chatOpeningSwipe
+    view.toggleChatOnSwipe = toggleChatOnSwipe
     view.configureGestures(delayMS: tapDelayMS, enabled: gesturesEnabled)
-    view.configureAccessibility(resolution: playback.resolution, chatEnabled: doubleTapEnabled)
+    view.configureAccessibility(resolution: playback.resolution, chatEnabled: toggleChatOnSwipe != nil)
   }
   static func dismantleUIView(_ view: VideoSurface, coordinator: NativePlayback) {
     view.cancelHold()
     view.cancelTap()
     view.hold = nil
     view.tap = nil
-    view.openChat = nil
+    view.toggleChatOnSwipe = nil
     guard !coordinator.pipActive, UIApplication.shared.applicationState == .active else { return }
     view.setRenderingView(nil)
   }
@@ -958,18 +952,18 @@ private final class PlaybackTapRecognizer: UITapGestureRecognizer {
   }
 }
 
-final class VideoSurface: UIView {
+final class VideoSurface: UIView, UIGestureRecognizerDelegate {
   var tap: ((Int) -> Void)?
   var hold: ((Bool) -> Void)?
-  var openChat: (() -> Void)?
-  var chatOpeningSwipe: ChatOpeningSwipe?
+  var toggleChatOnSwipe: (() -> Void)?
   private var tapDelayMS = PlaybackTapTiming.defaultDelayMS
   private var gesturesEnabled = true
   private var tapSequence = PlaybackTapSequence()
   private var singleTap: Task<Void, Never>?
   private var holding = false
-  private var panningPicture = false
-  private var openingSwipe: ChatOpeningSwipe?
+  private var panPurpose: VideoPanPurpose?
+  private let pinch = UIPinchGestureRecognizer()
+  private var lastPinchPoint: CGPoint?
   private let picture = UIView()
   private weak var renderingView: UIView?
   private var sourceID: String?
@@ -990,9 +984,10 @@ final class VideoSurface: UIView {
 
     let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
     press.minimumPressDuration = 0.35
-    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    pinch.addTarget(self, action: #selector(pinched(_:)))
     let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
     pan.maximumNumberOfTouches = 1
+    pan.delegate = self
     addGestureRecognizer(press)
     addGestureRecognizer(pinch)
     addGestureRecognizer(pan)
@@ -1020,8 +1015,8 @@ final class VideoSurface: UIView {
     // A stream switch can reuse the same decoder and rendering view.
     if self.sourceID != sourceID {
       cancelTap()
-      panningPicture = false
-      openingSwipe = nil
+      panPurpose = nil
+      lastPinchPoint = nil
     }
     if self.sourceID != sourceID || renderingView !== view {
       self.sourceID = sourceID
@@ -1056,38 +1051,60 @@ final class VideoSurface: UIView {
       a: zoom.scale, b: 0, c: 0, d: zoom.scale, tx: zoom.offset.x, ty: zoom.offset.y)
   }
 
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    // Let a pinch take over even if one finger has already started a swipe.
+    gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer === pinch
+  }
+
   @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
-    guard gesturesEnabled, recognizer.state == .began || recognizer.state == .changed else { return }
-    if recognizer.state == .began {
-      cancelTap()
-      openingSwipe = nil
+    guard gesturesEnabled, recognizer.state == .began || recognizer.state == .changed else {
+      lastPinchPoint = nil
+      return
+    }
+    if recognizer.state == .began { cancelTap() }
+    panPurpose = nil
+    guard recognizer.numberOfTouches >= 2 else {
+      lastPinchPoint = nil
+      recognizer.scale = 1
+      return
     }
     let point = recognizer.location(in: self)
-    updateZoom(by: recognizer.scale, around: CGPoint(x: point.x - bounds.midX, y: point.y - bounds.midY))
+    // Keep adjusting the framed area by moving both fingers during a pinch,
+    // where a one-finger landscape gesture is instead reserved for chat.
+    let anchor = lastPinchPoint ?? point
+    updateZoom(by: recognizer.scale,
+      around: CGPoint(x: anchor.x - bounds.midX, y: anchor.y - bounds.midY),
+      translation: CGPoint(x: point.x - anchor.x, y: point.y - anchor.y))
+    lastPinchPoint = point
     recognizer.scale = 1
   }
 
   @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
-    if recognizer.state == .began {
+    let state = recognizer.state
+    if state == .began {
       cancelTap()
-      panningPicture = gesturesEnabled && zoom.scale > 1
-      openingSwipe = gesturesEnabled && zoom.scale == 1 ? chatOpeningSwipe : nil
+      panPurpose = gesturesEnabled
+        ? VideoPanPurpose.started(chatSwipeEnabled: toggleChatOnSwipe != nil, zoomScale: zoom.scale) : nil
     }
-    switch recognizer.state {
-    case .began, .changed, .ended:
-      let translation = recognizer.translation(in: self)
-      if gesturesEnabled, panningPicture {
-        updateZoom(translation: translation)
-        recognizer.setTranslation(.zero, in: self)
-      } else if gesturesEnabled, recognizer.state == .ended, let openingSwipe,
-        openingSwipe == chatOpeningSwipe, openingSwipe.opensChat(translation: translation, zoomScale: zoom.scale) {
-        openChat?()
-      }
-    default: break
+    if pinch.numberOfTouches > 1 || pinch.state == .began || pinch.state == .changed {
+      panPurpose = nil
+      return
     }
-    if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
-      panningPicture = false
-      openingSwipe = nil
+    defer {
+      if state == .ended || state == .cancelled || state == .failed { panPurpose = nil }
+    }
+    guard gesturesEnabled, state == .began || state == .changed || state == .ended else { return }
+    switch panPurpose {
+    case .movePicture:
+      updateZoom(translation: recognizer.translation(in: self))
+      recognizer.setTranslation(.zero, in: self)
+    case .toggleChat:
+      // UIKit has already recognized a one-finger pan. No direction,
+      // location, velocity or extra distance threshold is imposed.
+      if state == .ended { toggleChatOnSwipe?() }
+    case nil:
+      break
     }
   }
 
@@ -1095,6 +1112,9 @@ final class VideoSurface: UIView {
     guard gesturesEnabled, window != nil, !holding, recognizer.state == .recognized else { return }
     switch tapSequence.recognized(at: ProcessInfo.processInfo.systemUptime,
       point: recognizer.location(in: self), delayMS: tapDelayMS) {
+    case .immediateSingle:
+      cancelTap()
+      tap?(1)
     case .doubleTap:
       tap?(2)
     case .wait(let milliseconds):
@@ -1113,8 +1133,8 @@ final class VideoSurface: UIView {
     let delay = PlaybackTapTiming.normalized(delayMS)
     if tapDelayMS != delay || gesturesEnabled != enabled {
       cancelTap()
-      panningPicture = false
-      openingSwipe = nil
+      panPurpose = nil
+      lastPinchPoint = nil
     }
     tapDelayMS = delay
     gesturesEnabled = enabled
@@ -1150,8 +1170,8 @@ final class VideoSurface: UIView {
     if window == nil {
       cancelHold()
       cancelTap()
-      panningPicture = false
-      openingSwipe = nil
+      panPurpose = nil
+      lastPinchPoint = nil
     }
   }
 
@@ -1160,6 +1180,7 @@ final class VideoSurface: UIView {
     guard self.chatEnabled != chatEnabled else { return }
     self.chatEnabled = chatEnabled
     cancelTap()
+    panPurpose = nil
     accessibilityHint = "Show or hide playback controls. Hold to catch up at 2 times speed."
     var actions = [UIAccessibilityCustomAction]()
     if chatEnabled {

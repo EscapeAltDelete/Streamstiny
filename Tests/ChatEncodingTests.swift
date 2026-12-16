@@ -24,9 +24,48 @@ enum ChatEncodingTests {
     }
     print("Passed chat encoding, whisper recipient, Unicode, escaping, and length regressions")
     testChatOrder()
+    testEmoteCombos()
     testComposer()
     testSentHistory()
     testWhisperUnread()
+  }
+
+  private static func testEmoteCombos() {
+    func row(_ id: String, _ nick: String, _ text: String = "Wave", kind: String = "MSG", whisper: Bool = false) -> ChatMessage {
+      ChatMessage(payload: ["uuid": id, "nick": nick, "data": text, "timestamp": 1_700_000_000_000],
+        whisper: whisper, kind: kind)
+    }
+    func combine(_ rows: [ChatMessage]) -> [ChatMessage] {
+      ChatMessage.combiningEmotes(rows) { word, user in
+        ["Wave", "Hey"].contains(word) && user.nick != "Ineligible"
+      }
+    }
+    let first = row("first", "Alice")
+    let second = row("second", "Bob", "/ME  Wave ")
+    let third = row("third", "Alice", "Wave")
+    precondition(combine([first])[0].accessibilityLabel(title: "Alice", hidden: false) == "Alice: Wave")
+    let pair = combine([first, second])
+    precondition(pair.map(\.id) == [first.id], "The second consecutive emote promotes the first row")
+    precondition(pair[0].comboNicks == ["Alice", "Bob"] && pair[0].timestamp == first.timestamp && pair[0].user == first.user)
+    precondition(pair[0].accessibilityLabel(title: "Alice", hidden: false) == "2-message Wave combo")
+    let triple = combine([first, second, third])[0]
+    precondition(triple.comboNicks == ["Alice", "Bob", "Alice"], "Counts messages, not unique nicknames")
+    precondition(triple.accessibilityLabel(title: "Alice", hidden: true) == "Alice: Message deleted")
+
+    var removed = row("removed", "Cai")
+    removed.removed = true
+    for interruption in [
+      row("plain", "Cai", "some text"), row("other", "Cai", "Hey"), row("multi", "Cai", "Wave Wave"),
+      row("case", "Cai", "wave"), row("dm", "Cai", whisper: true),
+      row("announcement", "Cai", kind: "BROADCAST"), row("locked", "Ineligible"), removed,
+    ] {
+      let interrupted = combine([first, interruption, second])
+      precondition(interrupted.map(\.id) == [first.id, interruption.id, second.id])
+      precondition(interrupted.allSatisfy { $0.comboNicks.count <= 1 })
+    }
+    let disabled = ChatMessage.combiningEmotes([first, second]) { _, _ in false }
+    precondition(disabled == [first, second], "Missing emote access preserves normal user rows")
+    print("Passed emote promotion threshold, stable first row, author-free narration and combo boundaries")
   }
 
   private static func testWhisperUnread() {
