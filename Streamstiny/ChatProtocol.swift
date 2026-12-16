@@ -184,6 +184,27 @@ enum ChatInputError: LocalizedError {
   }
 }
 
+// IDs in a message window are unique. Only use a delta when a complete suffix
+// survives in place; filters, newly combined rows and reorders can change the middle.
+enum ChatOrderChange: Equatable {
+  case unchanged
+  case replace
+  case slide(remove: [String], append: [String])
+
+  static func between(_ old: [String], _ next: [String]) -> Self {
+    guard let first = next.first else { return old.isEmpty ? .unchanged : .replace }
+    guard let trim = old.firstIndex(of: first) else { return .replace }
+    let kept = old.count - trim
+    // If more IDs leave than stay, sending a snapshot is already cheaper.
+    guard trim <= kept, kept <= next.count, old[trim...].elementsEqual(next.prefix(kept)) else { return .replace }
+    if trim == 0 && kept == next.count { return .unchanged }
+    let remove = Array(old.prefix(trim)), append = Array(next.dropFirst(kept))
+    // A rotation must move an existing node, not discard it and expect a new record.
+    if !remove.isEmpty && !append.isEmpty && !Set(remove).isDisjoint(with: append) { return .replace }
+    return .slide(remove: remove, append: append)
+  }
+}
+
 struct MessageBuffer: Sendable {
   let capacity: Int
   private(set) var messages: [ChatMessage] = []

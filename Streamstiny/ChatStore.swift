@@ -72,6 +72,8 @@ import Observation
   var visibleMessages: [ChatMessage] {
     let source = activeRecipient.flatMap { conversations[$0.lowercased()] } ?? (activeRecipient == nil ? messages : [])
     let defaults = UserDefaults.standard
+    let ignored = self.ignored
+    let filter = self.filter
     let harshIgnore = !ignored.isEmpty && defaults.bool(forKey: "harshIgnore")
     let removedMessages = ChatPreferences.removedMessages
     let showWhispers = activeRecipient != nil || defaults.bool(forKey: "showWhispersInChat")
@@ -81,7 +83,7 @@ import Observation
     let matcher = identity.map { Self.mentionMatcher($0) }
     let hiding = hideUnfocused && activeRecipient == nil
     return source.filter { message in
-      !ignored.contains(message.nick.lowercased())
+      (ignored.isEmpty || !ignored.contains(message.nick.lowercased()))
         && (!harshIgnore || !message.text.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" }).contains(where: { ignored.contains($0.lowercased()) }))
         && (!message.removed || removedMessages != 0)
         && (showWhispers || !message.whisper)

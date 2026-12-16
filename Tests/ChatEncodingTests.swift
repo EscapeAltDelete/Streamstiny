@@ -23,5 +23,26 @@ enum ChatEncodingTests {
       } catch ChatInputError.invalidLength {}
     }
     print("Passed chat encoding, whisper recipient, Unicode, escaping, and length regressions")
+    testChatOrder()
+  }
+
+  private static func testChatOrder() {
+    let ids = ["a", "b", "c"]
+    precondition(ChatOrderChange.between([], []) == .unchanged)
+    precondition(ChatOrderChange.between([], ids) == .replace)
+    precondition(ChatOrderChange.between(ids, []) == .replace)
+    precondition(ChatOrderChange.between(ids, ids) == .unchanged, "Combo-only updates keep the same IDs")
+    precondition(ChatOrderChange.between(ids, ids + ["d"]) == .slide(remove: [], append: ["d"]))
+    precondition(ChatOrderChange.between(ids, ["b", "c"]) == .slide(remove: ["a"], append: []))
+    for replacement in [["x", "a", "b", "c"], ["a", "c"], ["a", "b"], ["b", "c", "a"], ["x", "y"]] {
+      precondition(ChatOrderChange.between(ids, replacement) == .replace)
+    }
+    for count in [1_000, 5_000] {
+      let old = (0..<count).map { String($0) }
+      let incoming = (count..<(count + 10)).map { String($0) }
+      let next = Array(old.dropFirst(10)) + incoming
+      precondition(ChatOrderChange.between(old, next) == .slide(remove: Array(old.prefix(10)), append: incoming))
+    }
+    print("Passed chat window append, trim, combo, filter, reorder, and reset regressions")
   }
 }
