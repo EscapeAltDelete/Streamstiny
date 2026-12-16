@@ -90,8 +90,8 @@ enum ChatEvent: Sendable {
   case presence(joined: [ChatUser], removed: [String])
   case subOnly(Int)
   case poll(ChatPoll)
-  case pollStop
-  case vote(option: Int, quantity: Int)
+  case pollStop(ChatPoll.Result)
+  case vote(option: Int?, quantity: Int)
   case voteCounted(Int)
   case whisperSent
   case reloadAssets(String?)
@@ -107,6 +107,9 @@ enum ChatProtocol {
     let body = parts.count > 1 ? String(parts[1]) : ""
     if command == "PING" { return .ping(body) }
     if command == "RELOAD" { return .reload }
+    if command == "POLLSTOP", body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return .pollStop(ChatPoll.Result([:]))
+    }
     if command == "REFRESHCHATASSETS" {
       let payload = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
       return .reloadAssets(payload?["cacheKey"] as? String ?? (payload?["cacheKey"] as? NSNumber)?.stringValue)
@@ -149,15 +152,14 @@ enum ChatProtocol {
       removed: (payload["removed"] as? [[String: Any]] ?? []).compactMap { $0["nick"] as? String })
     case "SUBONLY": return .subOnly(payload["data"] as? String == "on" ? max(1, payload["tier"] as? Int ?? 1) : 0)
     case "POLLSTART": return ChatPoll(payload).map(ChatEvent.poll) ?? .other
-    case "POLLSTOP": return .pollStop
-    case "VOTECAST": return .vote(option: number(payload["vote"]), quantity: max(0, number(payload["quantity"])))
-    case "VOTECOUNTED": return .voteCounted(number(payload["vote"]))
+    case "POLLSTOP": return .pollStop(ChatPoll.Result(payload))
+    case "VOTECAST": return .vote(option: ChatPoll.counter(payload["vote"]), quantity: ChatPoll.counter(payload["quantity"]) ?? 0)
+    case "VOTECOUNTED": return .voteCounted(ChatPoll.counter(payload["vote"]) ?? 0)
     case "PRIVMSGSENT": return .whisperSent
     default: return .other
     }
   }
 
-  private static func number(_ value: Any?) -> Int { value as? Int ?? (value as? String).flatMap(Int.init) ?? 0 }
   static func frame(_ command: String, _ payload: [String: Any]) throws -> String {
     let data = try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
     return command + " " + String(decoding: data, as: UTF8.self)
@@ -181,6 +183,48 @@ enum ChatInputError: LocalizedError {
     case .loginRequired: return "Sign in to Destiny.gg in Account settings to send messages."
     case .invalidCommand(let usage): return usage
     }
+  }
+}
+
+enum ChatPollInput {
+  static func duration(_ input: String) throws -> Double {
+    let units: [Character: Double] = ["s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800]
+    let multiplier = input.last.flatMap { units[$0] } ?? 1
+    let number = multiplier == 1 && input.last != "s" ? input : String(input.dropLast())
+    guard let value = Double(number), value.isFinite, value > 0, value * multiplier <= 604800 else {
+      throw ChatInputError.invalidCommand("Use a duration such as 30s, 5m, 1h, or 1d (up to 7 days).")
+    }
+    return value * multiplier
+  }
+  static func parse(_ input: String, weighted defaultWeighted: Bool) throws -> [String: Any] {
+    var words = input.split(whereSeparator: { $0.isWhitespace })[...]
+    var hidden = false, weighted = defaultWeighted
+    while let word = words.first {
+      let flag = word.lowercased()
+      guard flag == "--hidden" || flag == "--weighted" else { break }
+      if flag == "--hidden" { hidden = true } else { weighted = true }
+      words = words.dropFirst()
+    }
+
+    var seconds = 30.0
+    if let last = words.last?.lowercased(), let unit = last.last, unit == "s" || unit == "m",
+      let value = Double(last.dropLast()), value.isFinite, value >= 0 {
+      seconds = value * (unit == "m" ? 60 : 1)
+      words = words.dropLast()
+    }
+    let text = words.joined(separator: " ")
+    guard let separator = text.firstIndex(of: "?"), separator != text.startIndex else {
+      throw ChatInputError.invalidCommand("Usage: /poll [--hidden] [--weighted] question? option or option [30s]")
+    }
+    let question = String(text[...separator])
+    let answers = text[text.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+    let options = answers.isEmpty ? ["Yes", "No"] : answers.replacingOccurrences(of: "(?i)\\bor\\b", with: "\n", options: .regularExpression)
+      .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    let needsMultiple = ["how", "why", "when", "what", "where"].contains(question.prefix(while: { $0.isLetter }).lowercased())
+    guard question.count <= 500, options.count <= 100, !needsMultiple || options.count >= 2,
+      options.allSatisfy({ !$0.isEmpty && $0.count <= 500 })
+    else { throw ChatInputError.invalidCommand("Use a question and nonempty poll options separated by 'or'.") }
+    return ["question": question, "options": options, "time": min(600, max(5, seconds)) * 1000, "weighted": weighted, "hidden": hidden]
   }
 }
 

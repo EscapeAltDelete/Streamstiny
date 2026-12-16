@@ -1,45 +1,118 @@
 import SwiftUI
 
-struct ChatPollView: View {
-  let poll: ChatPoll
+struct ChatPollRevealButton: View {
   let chat: ChatStore
-  @State private var expanded = false
+  var body: some View {
+    if !chat.pollVisible, chat.poll != nil {
+      Button { chat.showPoll() } label: { Image(systemName: "chart.bar") }.accessibilityLabel("Show poll")
+    }
+  }
+}
+
+struct ChatPollView: View {
+  let chat: ChatStore
+  var body: some View {
+    // Observe vote updates here, not in the parent that renders the chat history.
+    if chat.pollVisible, let poll = chat.poll {
+      ChatPollCard(chat: chat, poll: poll).id(poll.id)
+    }
+  }
+}
+
+private struct ChatPollCard: View {
+  let chat: ChatStore
+  let poll: ChatPoll
+  @AppStorage("collapseChatPolls") private var collapsePolls = false
+  @State private var readerExpansion: Bool?
+  @ScaledMetric(relativeTo: .caption) private var optionsHeight: CGFloat = 155
+  private var expanded: Bool { readerExpansion ?? (!collapsePolls && poll.options.count <= 3) }
+  private var status: String {
+    if poll.ended { return poll.showsResults ? "Results" : "Voting closed" }
+    if poll.hidden { return poll.weighted ? "Hidden subscriber-weighted poll" : "Hidden poll" }
+    return poll.weighted ? "Subscriber-weighted poll" : "Live poll"
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Button { expanded.toggle() } label: {
+        Button { readerExpansion = !expanded } label: {
           VStack(alignment: .leading, spacing: 2) {
             Label(poll.question, systemImage: "chart.bar").font(.caption.weight(.semibold)).lineLimit(2)
-            Text("\(poll.ended ? "Results" : "Vote") · \(poll.total) \(poll.weighted ? "weighted votes" : "votes")").font(.caption2)
+            Text("\(status) · \(poll.total) \(poll.total == 1 ? "vote" : "votes")").font(.caption2)
           }.frame(maxWidth: .infinity, alignment: .leading)
           Image(systemName: expanded ? "chevron.up" : "chevron.down")
         }.buttonStyle(.plain)
-        Button { chat.pollVisible = false } label: { Image(systemName: "xmark") }.accessibilityLabel("Hide poll")
+          .accessibilityHint(expanded ? "Hide options" : "Show options")
+        Button { chat.pollVisible = false } label: { Image(systemName: "xmark") }
+          .accessibilityLabel("Hide poll")
+      }
+      if !poll.ended, poll.duration > 0 {
+        let interval = poll.ends.addingTimeInterval(-poll.duration)...poll.ends
+        HStack {
+          if !poll.nick.isEmpty { Text("Started by \(poll.nick)").lineLimit(1) }
+          Spacer()
+          Text(timerInterval: interval, countsDown: true, showsHours: false).monospacedDigit()
+        }.font(.caption2).foregroundStyle(.secondary)
+        ProgressView(timerInterval: interval, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
+          .progressViewStyle(.linear).accessibilityHidden(true)
       }
       if expanded {
-        if !poll.ended { Text(poll.ends, style: .timer).font(.caption).monospacedDigit() }
-        ScrollView {
-          VStack(spacing: 8) {
-            ForEach(poll.options.indices, id: \.self) { index in
-              Button { Task { _ = await chat.vote(index + 1) } } label: {
-                VStack(alignment: .leading) {
-                  HStack {
-                    Text(poll.options[index])
-                    Spacer()
-                    if poll.myVote == index + 1 { Image(systemName: "checkmark") }
-                    Text("\(poll.totals[index])").monospacedDigit()
-                  }
-                  ProgressView(value: Double(poll.totals[index]), total: Double(max(1, poll.total)))
-                }.font(.caption).foregroundStyle(.primary)
-              }.disabled(poll.ended || !poll.canVote || chat.votePending || chat.identity == nil)
+        if poll.hidden && !poll.showsResults {
+          Text(poll.completed ? "Results unavailable." : "Results stay hidden until the server closes voting.")
+            .font(.caption2).foregroundStyle(.secondary)
+        }
+        ScrollViewReader { scroll in
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) {
+              ForEach(poll.options.indices, id: \.self) { index in
+                option(index).id(index)
+              }
             }
-          }
-        }.frame(maxHeight: 150)
-        if chat.account?.canPoll == true, !poll.ended {
+          }.frame(maxHeight: optionsHeight)
+            .onChange(of: poll.winner, initial: true) { _, winner in
+              if let winner { scroll.scrollTo(winner, anchor: .center) }
+            }
+        }
+        if chat.account?.canPoll == true, chat.connected, !poll.ended {
           Button("Stop poll", role: .destructive) { Task { _ = await chat.send("/pollstop") } }.font(.caption)
         }
+      } else if let winner = poll.winner {
+        Label("\(winner + 1). \(poll.options[winner]) won", systemImage: "trophy")
+          .font(.caption).lineLimit(2)
       }
-    }.padding(8).background(.tint.opacity(0.08)).onChange(of: poll.id) { _, _ in expanded = false }
+    }.padding(8).background(.tint.opacity(0.08))
+  }
+
+  private func option(_ index: Int) -> some View {
+    let choice = index + 1
+    let selected = poll.myVote == choice
+    let winner = poll.winner == index
+    let percentage = Int((poll.share(for: index) * 100).rounded())
+    return Button { Task { _ = await chat.vote(choice) } } label: {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text("\(choice).").monospacedDigit().foregroundStyle(.secondary)
+          Text(verbatim: poll.options[index])
+          if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+          if winner { Image(systemName: "trophy.fill").foregroundStyle(Color.green).accessibilityHidden(true) }
+          Spacer(minLength: 4)
+          if poll.showsResults {
+            Text("\(percentage)% (\(poll.totals[index]))").monospacedDigit()
+          } else {
+            Text("?").foregroundStyle(.secondary)
+          }
+        }
+        if poll.showsResults {
+          ProgressView(value: poll.share(for: index)).tint(winner ? Color.green : .accentColor)
+            .accessibilityHidden(true)
+        }
+      }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .disabled(!chat.canVote(in: poll))
+      .accessibilityLabel("\(choice). \(poll.options[index])")
+      .accessibilityValue((poll.showsResults ? "\(percentage) percent, \(poll.totals[index]) votes" : "Results hidden")
+        + (selected ? ", your vote" : "") + (winner ? ", winner" : ""))
   }
 }
 
@@ -182,23 +255,29 @@ struct ChatCompletionBar: View {
   let users: [String: ChatUser]
   let emotes: EmoteStore
   let account: ChatUser?
+  let whisper: Bool
+  let ignored: Set<String>
   private var token: String { draft.last?.isWhitespace == true ? "" : String(draft.split(whereSeparator: { $0.isWhitespace }).last ?? "") }
   private var suggestions: [String] {
     let token = self.token
+    if token.hasPrefix("/") {
+      guard draft.trimmingCharacters(in: .whitespacesAndNewlines) == token else { return [] }
+      return ChatComposer.completions(token, account: account, whisper: whisper)
+    }
     guard token.count >= 2 else { return [] }
     let mention = token.hasPrefix("@")
     let needle = (mention ? String(token.dropFirst()) : token).lowercased()
-    if token.hasPrefix("/") {
-      return ["/help", "/me", "/w", "/ignore", "/unignore", "/highlight", "/poll", "/spoll", "/showpoll", "/stalk", "/mentions", "/pin"]
-        .filter { $0.hasPrefix(needle) }
+    let names = users.compactMap { key, user in
+      key.hasPrefix(needle) && !ignored.contains(key) ? (mention ? "@" : "") + user.nick : nil
     }
-    let names = users.values.filter { $0.nick.lowercased().hasPrefix(needle) }.map { (mention ? "@" : "") + $0.nick }
-    return Array((names + emotes.catalog.keys.filter { $0.lowercased().hasPrefix(needle) && emotes.canUse($0, user: account) }).sorted().prefix(8))
+    if mention { return Array(names.sorted().prefix(8)) }
+    let matches = emotes.catalog.keys.filter { $0.lowercased().hasPrefix(needle) && emotes.canUse($0, user: account) }
+    return Array(Set(names + matches).sorted().prefix(8))
   }
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack {
-        ForEach(suggestions, id: \.self) { suggestion in
+        ForEach(suggestions.prefix(8), id: \.self) { suggestion in
           Button(suggestion) { draft = String(draft.dropLast(token.count)) + suggestion + " " }
             .font(.caption).buttonStyle(.bordered)
         }

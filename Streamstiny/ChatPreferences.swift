@@ -26,7 +26,7 @@ enum ChatPreferences {
     ("previewallimages", "previewChatImages", false), ("ignorementions", "harshIgnore", false),
     ("focusmentioned", "focusChatMentions", false), ("autocompletehelper", "chatAutocomplete", false),
     ("notificationwhisper", "notifyChatWhispers", false), ("notificationhighlight", "notifyChatMentions", false),
-    ("taggedvisibility", "highlightChatTags", false),
+    ("taggedvisibility", "highlightChatTags", false), ("collapsepolls", "collapseChatPolls", false),
     ("showtime", "timestamps", false), ("hideflairicons", "hideFlairIcons", false),
     ("disableanimations", "disableEmoteAnimations", false), ("highlight", "disableMentionHighlight", true),
     ("hidensfw", "hideNSFWLinks", false), ("hidensfl", "hideNSFLLinks", false),

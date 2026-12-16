@@ -36,35 +36,130 @@ struct ChatUser: Identifiable, Equatable, Sendable {
 }
 
 struct ChatPoll: Equatable, Sendable {
+  struct Result: Sendable {
+    let totals: [Int]?
+    let total: Int?
+    init(_ payload: [String: Any]) {
+      totals = (payload["totals"] as? [Int])?.map { max(0, $0) }
+      total = ChatPoll.counter(payload["totalvotes"])
+    }
+  }
+
   let id: String
   let question: String
   let options: [String]
   let nick: String
   let weighted: Bool
+  let hidden: Bool
+  let duration: TimeInterval
   let ends: Date
-  var totals: [Int]
-  var canVote: Bool
-  var myVote: Int
-  var ended = false
-  var total: Int { totals.reduce(0, +) }
+  private(set) var totals: [Int]
+  private(set) var total: Int
+  private(set) var canVote: Bool
+  private(set) var myVote: Int
+  private(set) var ended = false
+  private(set) var completed = false
+  private var receivedResults = false
+
+  var showsResults: Bool { !hidden || receivedResults }
+  // The website ranks tied options by their original order.
+  var winner: Int? {
+    guard completed, showsResults, let best = totals.max(), best > 0 else { return nil }
+    return totals.firstIndex(of: best)
+  }
+
   init?(_ payload: [String: Any], received: Date = Date()) {
     guard let question = payload["question"] as? String,
-      let options = payload["options"] as? [String], (2...100).contains(options.count),
-      let start = payload["start"] as? Double, start.isFinite,
-      let duration = payload["time"] as? Double, duration.isFinite, duration >= 0, duration <= 600_000
+      let options = payload["options"] as? [String], (1...100).contains(options.count),
+      let start = Self.instant(payload["start"]),
+      let milliseconds = payload["time"] as? Double, milliseconds.isFinite, (0...600_000).contains(milliseconds)
     else { return nil }
+    let now = Self.instant(payload["now"]) ?? received
     self.question = question
     self.options = options
     nick = payload["nick"] as? String ?? ""
     weighted = payload["weighted"] as? Bool ?? false
-    id = "\(start):\(nick):\(question)"
-    let now = payload["now"] as? Double ?? received.timeIntervalSince1970 * 1000
-    guard now.isFinite else { return nil }
-    ends = received.addingTimeInterval((start + duration - now) / 1000)
+    let hidden = payload["hidden"] as? Bool ?? false
+    self.hidden = hidden
+    duration = milliseconds / 1000
+    id = "\(start.timeIntervalSince1970):\(nick):\(question)"
+    // Use the server's elapsed time rather than the device's wall clock.
+    ends = received.addingTimeInterval(max(0, min(duration, duration - now.timeIntervalSince(start))))
     let incoming = payload["totals"] as? [Int] ?? []
-    totals = options.indices.map { $0 < incoming.count ? max(0, incoming[$0]) : 0 }
-    myVote = payload["myvote"] as? Int ?? 0
-    canVote = (payload["canvote"] as? Bool ?? false) && myVote == 0
+    let totals = options.indices.map { !hidden && $0 < incoming.count ? max(0, incoming[$0]) : 0 }
+    self.totals = totals
+    total = Self.counter(payload["totalvotes"]) ?? totals.reduce(0, Self.add)
+    let choice = Self.counter(payload["myvote"]) ?? 0
+    let myVote = (1...options.count).contains(choice) ? choice : 0
+    self.myVote = myVote
+    canVote = payload["canvote"] as? Bool == true && myVote == 0
+  }
+
+  func isOpen(at date: Date = Date()) -> Bool { !ended && ends > date }
+
+  func choice(in text: String, at date: Date = Date()) -> Int? {
+    guard isOpen(at: date), text.utf8.allSatisfy({ (48...57).contains($0) }),
+      let option = Int(text), (1...options.count).contains(option)
+    else { return nil }
+    return option
+  }
+
+  func share(for index: Int) -> Double {
+    guard showsResults, total > 0 else { return 0 }
+    return min(1, Double(totals[index]) / Double(total))
+  }
+
+  mutating func recordVote(option: Int?, quantity: Int) {
+    guard !completed, quantity > 0 else { return }
+    // Hidden updates report participation without naming the selected option.
+    if !hidden {
+      guard let option, (1...options.count).contains(option) else { return }
+      totals[option - 1] = Self.add(totals[option - 1], quantity)
+    }
+    total = Self.add(total, quantity)
+  }
+
+  mutating func recordMyVote(_ option: Int) -> Bool {
+    guard myVote == 0, (1...options.count).contains(option) else { return false }
+    myVote = option
+    canVote = false
+    return true
+  }
+
+  mutating func closeVoting() { ended = true; canVote = false }
+
+  mutating func finish(_ result: Result) {
+    closeVoting()
+    completed = true
+    if let final = result.totals, final.count == options.count {
+      totals = final
+      receivedResults = true
+      total = result.total ?? final.reduce(0, Self.add)
+    } else if let total = result.total {
+      self.total = total
+    }
+  }
+
+  static func counter(_ raw: Any?) -> Int? {
+    guard let value = raw as? Int ?? (raw as? String).flatMap(Int.init), value >= 0 else { return nil }
+    return value
+  }
+
+  private static func add(_ a: Int, _ b: Int) -> Int {
+    let (sum, overflow) = a.addingReportingOverflow(b)
+    return overflow ? Int.max : sum
+  }
+
+  private static func instant(_ raw: Any?) -> Date? {
+    if let milliseconds = raw as? Double, milliseconds.isFinite {
+      return Date(timeIntervalSince1970: milliseconds / 1000)
+    }
+    guard let text = raw as? String else { return nil }
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = parser.date(from: text) { return date }
+    parser.formatOptions = [.withInternetDateTime]
+    return parser.date(from: text)
   }
 }
 

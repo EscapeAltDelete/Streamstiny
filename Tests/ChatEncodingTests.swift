@@ -24,6 +24,34 @@ enum ChatEncodingTests {
     }
     print("Passed chat encoding, whisper recipient, Unicode, escaping, and length regressions")
     testChatOrder()
+    testComposer()
+  }
+
+  private static func testComposer() {
+    let viewer = ChatUser(["nick": "viewer"])
+    let pollster = ChatUser(["nick": "pollster", "roles": ["POLLS"]])
+    let host = ChatUser(["nick": "host", "roles": ["HOST"]])
+    let mod = ChatUser(["nick": "mod", "roles": ["MODERATOR"]])
+    let ordinary = ChatComposer.completions("/", account: viewer, whisper: false)
+    precondition(ordinary.contains("/emotes") && ordinary.contains("/showpoll") && ordinary.contains("/w"))
+    precondition(!ordinary.contains("/pin") && !ordinary.contains("/poll") && !ordinary.contains("/host"))
+    precondition(ChatComposer.completions("/PO", account: pollster, whisper: false).contains("/poll"))
+    precondition(ChatComposer.completions("/ho", account: host, whisper: false) == ["/host"])
+    let moderator = ChatComposer.completions("/", account: mod, whisper: false)
+    precondition(moderator.contains("/pin") && moderator.contains("/poll") && moderator.contains("/host"))
+    precondition(Set(moderator).count == moderator.count)
+    precondition(ChatComposer.completions("/", account: mod, whisper: true) == ["/exit", "/me"])
+    precondition(ChatComposer.whisperAction(" /EXIT \n") == .exit)
+    precondition(ChatComposer.whisperAction("/ignore user") == .rejectCommand)
+    precondition(ChatComposer.whisperAction("/me waves") == .send)
+    precondition(ChatComposer.whisperAction("hello /exit") == .send)
+    precondition(!ChatComposer.confirmed([]) && !ChatComposer.confirmed(["no"]) && !ChatComposer.confirmed(["y", "no"]))
+    precondition(ChatComposer.confirmed(["YES"]) && ChatComposer.confirmed(["y"]))
+    let url = URL(string: "https://example.invalid/emote.png")!
+    precondition(ChatComposer.emoteList(["B": url, "A": url]) == "Emotes: A, B.")
+    precondition(ChatComposer.tagList(colors: ["bob": "red", "amy": "blue"], notes: ["bob": "note"])
+      == "amy (blue)\nbob (red) note")
+    print("Passed chat command roles, whisper handling, bulk confirmations and local list regressions")
   }
 
   private static func testChatOrder() {
