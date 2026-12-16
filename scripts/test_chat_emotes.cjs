@@ -79,7 +79,34 @@ const assert = require('node:assert/strict');
     assert.equal(await page.locator('.emote-item:not([hidden])').count(), 11, 'Reapply the active filter after rebuilding');
     await update({ mode: 'chat', records: [], ids: [] });
     assert.equal(await page.evaluate(() => ChatRenderer.metrics().resources + ChatRenderer.metrics().decoded), 0);
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'no-preference' });
+    await update({ account: { animate: true }, hideBadges: true, ids: ['users'], records: [{
+      id: 'users', username: 'test', classes: 'msg-chat msg-user', accessibility: 'Names',
+      html: '<a class="user">Regular</a> <a class="user subscriber">Subscriber</a> ' +
+        '<a class="user flair42">Rainbow</a> <a class="user" style="color:#34c759">Tagged</a>',
+    }],
+      stylesheet: '.user.subscriber{color:#59aeea}.user.flair42{color:transparent;' +
+        'background:linear-gradient(red,blue);background-clip:text;animation:move 3s linear infinite}' +
+        '@keyframes move{to{background-position-x:-100%}}',
+    });
+    const textColors = () => page.locator('.user').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).color));
+    const gradient = () => page.locator('.user.flair42').evaluate(node => {
+      const css = getComputedStyle(node);
+      return [css.animationName, css.backgroundImage.startsWith('linear-gradient(')];
+    });
+    const dark = await textColors();
+    assert.deepEqual(dark, ['rgb(220, 220, 220)', 'rgb(89, 174, 234)', 'rgba(0, 0, 0, 0)', 'rgb(52, 199, 89)']);
+    assert.deepEqual(await gradient(), ['move', true]);
+    await update({ account: { animate: false } });
+    assert.deepEqual(await gradient(), ['none', true], 'Disabling animation keeps the gradient but stops its timeline');
+    await update({ account: { animate: true } });
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('static-emotes'));
+    const light = await textColors();
+    assert.notEqual(light[0], dark[0], 'Regular light-theme names need native contrast');
+    assert.deepEqual(light.slice(1), dark.slice(1), 'Theme and badge visibility must not change flair or local tag colors');
+    assert.deepEqual(await gradient(), ['none', true]);
     assert.deepEqual(errors, []);
-    console.log('Passed shared static frame, suspension, error recovery, picker filtering and teardown regressions');
+    console.log('Passed shared static frame, suspension, error recovery, picker filtering, teardown and username style regressions');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

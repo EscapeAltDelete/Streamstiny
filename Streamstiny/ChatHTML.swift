@@ -39,6 +39,15 @@ enum ChatHTML {
       return result + escape(String(word[start...]))
     }.joined()
   }
+  static func username(_ nick: String, features: [String], prioritizedFlairs: [ChatFlair], tagColor: String?) -> String {
+    // Match Destiny.gg's usernameColorFlair: hidden icons can still color a name.
+    let flair = tagColor == nil ? prioritizedFlairs.first {
+      ($0.rainbowColor == true || $0.color?.isEmpty == false) && features.contains($0.name)
+    } : nil
+    let classes = flair.map { "user " + escape($0.name) } ?? "user"
+    let style = tagColor.map { " style=\"color:" + escape($0) + "\"" } ?? ""
+    return "<a class=\"\(classes)\"\(style)>\(escape(nick))</a>"
+  }
   static func flair(_ flair: ChatFlair) -> String {
     guard !flair.hidden, let url = flair.image?.first?.url,
       let resource = ChatAssetConfiguration.proxied(url) else { return "" }

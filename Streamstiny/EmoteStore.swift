@@ -45,20 +45,7 @@ import OSLog
 
   func combining(_ messages: [ChatMessage]) -> [ChatMessage] {
     if requirements.isEmpty || UserDefaults.standard.bool(forKey: "disableEmoteCombos") { return messages }
-    var result: [ChatMessage] = []
-    result.reserveCapacity(messages.count)
-    for message in messages {
-      let word = message.text.hasPrefix("/me ") ? String(message.text.dropFirst(4)) : message.text
-      guard message.kind == "MSG", !message.whisper, !message.removed, canUse(word, user: message.user) else {
-        result.append(message); continue
-      }
-      if let last = result.last, last.kind == "MSG", !last.removed, last.text == message.text, !last.comboNicks.isEmpty {
-        result[result.count - 1].comboNicks.append(message.nick)
-      } else {
-        var entry = message; entry.comboNicks = [message.nick]; result.append(entry)
-      }
-    }
-    return result
+    return ChatMessage.combiningEmotes(messages) { canUse($0, user: $1) }
   }
   func load(force: Bool = false, cacheKey: String? = nil) async {
     guard !suspended else { return }

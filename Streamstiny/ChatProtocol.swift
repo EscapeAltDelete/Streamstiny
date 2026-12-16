@@ -23,6 +23,50 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   var comboNicks: [String] = []
   var removed = false
 
+  var actionBody: Substring? {
+    guard text.first == "/", text.prefix(4).lowercased() == "/me " else { return nil }
+    return text.dropFirst(4)
+  }
+
+  private var emoteText: String {
+    let value = actionBody.map(String.init) ?? text
+    return value.first?.isWhitespace == true || value.last?.isWhitespace == true
+      ? value.trimmingCharacters(in: .whitespacesAndNewlines) : value
+  }
+
+  func accessibilityLabel(title: String, hidden: Bool) -> String {
+    if hidden { return "\(title): Message deleted" }
+    if comboNicks.count > 1 { return "\(comboNicks.count)-message \(emoteText) combo" }
+    return "\(title): \(text)"
+  }
+
+  // Only consecutive eligible public messages with the same single emote join.
+  // Keep the first row as the stable anchor, including its author and actions.
+  static func combiningEmotes(_ messages: [Self], canUse: (String, ChatUser) -> Bool) -> [Self] {
+    var result: [Self] = []
+    result.reserveCapacity(messages.count)
+    var previousEmote: String?
+    for message in messages {
+      if message.kind == "MSG", !message.whisper, !message.removed {
+        let word = message.emoteText
+        if canUse(word, message.user) {
+          if word == previousEmote {
+            result[result.count - 1].comboNicks.append(message.nick)
+          } else {
+            var entry = message
+            entry.comboNicks = [message.nick]
+            result.append(entry)
+          }
+          previousEmote = word
+          continue
+        }
+      }
+      previousEmote = nil
+      result.append(message)
+    }
+    return result
+  }
+
   init(payload: [String: Any], whisper: Bool = false, kind: String = "MSG", recipient: String? = nil) {
     let author = payload["user"] as? [String: Any]
       ?? (payload["user"] as? String).map { ["nick": $0] } ?? payload

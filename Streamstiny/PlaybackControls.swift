@@ -46,8 +46,8 @@ import Observation
 
 enum PlaybackTapTiming {
   static let preferenceKey = "playerTapDelayMS"
-  static let range = 250...500
-  static let defaultDelayMS = 300
+  static let range = 0...1_000
+  static let defaultDelayMS = 0
   static let stepMS = 25
 
   static func normalized(_ milliseconds: Int) -> Int {
@@ -56,65 +56,18 @@ enum PlaybackTapTiming {
     return range.lowerBound + steps * stepMS
   }
 
-  static func seconds(_ milliseconds: Int) -> TimeInterval {
-    TimeInterval(normalized(milliseconds)) / 1_000
+  static func extraDelay(_ milliseconds: Int) -> Duration? {
+    let delay = normalized(milliseconds)
+    return delay > 0 ? .milliseconds(delay) : nil
   }
 }
 
-// UIKit validates each tap; this pairs consecutive validated taps without
-// relying on UITapGestureRecognizer's fixed, system double-tap window.
-struct PlaybackTapSequence {
-  enum Decision: Equatable { case wait(milliseconds: Int), doubleTap }
+enum VideoPanPurpose {
+  case toggleChat, movePicture
 
-  private struct PendingTap {
-    let point: CGPoint
-    let time: TimeInterval
-    let deadline: TimeInterval
-  }
-
-  private var pending: PendingTap?
-  private var possibleDoubleTap = false
-
-  mutating func contactBegan(at time: TimeInterval, point: CGPoint) {
-    possibleDoubleTap = false
-    if let pending, time >= pending.time, time <= pending.deadline {
-      let dx = point.x - pending.point.x, dy = point.y - pending.point.y
-      possibleDoubleTap = dx * dx + dy * dy <= 44 * 44
-    }
-    // A second touch supersedes the first, even if it then turns into a
-    // swipe, hold or pinch. Never reveal controls under a finger in flight.
-    pending = nil
-  }
-
-  mutating func recognized(at time: TimeInterval, point: CGPoint, delayMS: Int) -> Decision {
-    if possibleDoubleTap {
-      possibleDoubleTap = false
-      return .doubleTap
-    }
-    let delay = PlaybackTapTiming.normalized(delayMS)
-    pending = PendingTap(point: point, time: time, deadline: time + PlaybackTapTiming.seconds(delay))
-    return .wait(milliseconds: delay)
-  }
-
-  mutating func confirmSingle() -> Bool {
-    guard pending != nil else { return false }
-    pending = nil
-    return true
-  }
-}
-
-enum ChatOpeningSwipe {
-  case leftward, rightward
-
-  static func direction(landscape: Bool, chatVisible: Bool, chatOnLeft: Bool) -> Self? {
-    guard landscape, !chatVisible else { return nil }
-    return chatOnLeft ? .rightward : .leftward
-  }
-
-  func opensChat(translation: CGPoint, zoomScale: CGFloat) -> Bool {
-    guard zoomScale == 1 else { return false }
-    let inward = self == .leftward ? -translation.x : translation.x
-    return inward >= 44 && inward > abs(translation.y) * 1.5
+  static func started(chatSwipeEnabled: Bool, zoomScale: CGFloat) -> Self? {
+    if chatSwipeEnabled { return .toggleChat }
+    return zoomScale > 1 ? .movePicture : nil
   }
 }
 

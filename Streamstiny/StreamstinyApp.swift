@@ -56,10 +56,9 @@ struct ContentView: View {
         }
         PlayerView(
           source: library.selected, blocked: library.banned[library.selected.id],
-          doubleTapEnabled: landscape, playback: playback, controls: controls, library: library,
+          chatGesturesEnabled: landscape, playback: playback, controls: controls, library: library,
           statisticsObscured: settings || sources || chatTools || emotePicker || whispers || chat.requestedProfile != nil || chat.error != nil,
-          chatOpeningSwipe: ChatOpeningSwipe.direction(landscape: landscape, chatVisible: chatVisible, chatOnLeft: chatOnLeft),
-          openChat: { showChat = true }, addStream: { sources = true }
+          addStream: { sources = true }
         ) { showChat.toggle() }
         .frame(
           width: landscape && chatVisible && !overlay ? geometry.size.width - chatExtent : nil,
@@ -215,7 +214,10 @@ struct ContentView: View {
           chat.identity != nil ? "Message chat" : "Sign in through Account settings", text: $draft,
           axis: .vertical
         ).lineLimit(1...4).textFieldStyle(.roundedBorder).onSubmit { send() }
-        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+        Button(action: send) {
+          Image(systemName: "arrow.up.circle.fill").font(.title2)
+            .frame(width: ChatComposerToolbar.buttonSize)
+        }
           .disabled(
             sending || (!chat.canSend && !draft.hasPrefix("/"))
               || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -226,16 +228,27 @@ struct ContentView: View {
   }
 
   private var composerToolbar: some View {
-    let toolbar = ChatComposerToolbar(chat: chat, openEmotes: { emotePicker = true }, openWhispers: { whispers = true })
+    let emoteButton = Button { emotePicker = true } label: { ChatComposerToolbar.glyph("face.smiling") }
+      .buttonStyle(.plain).accessibilityLabel("Choose emote").accessibilityIdentifier("chatEmotes")
+    let actions = ChatComposerToolbar(chat: chat, openWhispers: { whispers = true })
     return ViewThatFits(in: .horizontal) {
       HStack(spacing: 4) {
-        toolbar
+        emoteButton
         composerExtras
         Spacer(minLength: 0)
+        actions
       }
-      // The control order and touch targets stay fixed in a narrow chat column.
       VStack(alignment: .leading, spacing: 2) {
-        ScrollView(.horizontal, showsIndicators: false) { toolbar }
+        HStack(spacing: 0) {
+          emoteButton
+          // Keep the Whispers button below Send even if the remaining width
+          // requires scrolling to reach the other tools.
+          ScrollView(.horizontal, showsIndicators: false) { actions }
+            .defaultScrollAnchor(.trailing)
+            .frame(maxWidth: ChatComposerToolbar.actionsWidth)
+            .frame(height: ChatComposerToolbar.buttonSize)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
         composerExtras
       }
     }.padding(.horizontal, 12).padding(.bottom, 6)

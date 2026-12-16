@@ -415,9 +415,10 @@
         rows.observe(item.node);
       }
       if (item.node.className !== record.classes || item.node.dataset.comboGroup !== record.comboGroup) item.times = null;
+      const hadCombo = item.node.hasAttribute('data-combo'), hasCombo = record.combo > 1;
       item.node.className = record.classes;
       item.node.dataset.username = record.username;
-      if (record.combo > 1) {
+      if (hasCombo) {
         item.node.dataset.combo = String(record.combo);
         item.node.dataset.comboGroup = record.comboGroup;
       } else { delete item.node.dataset.combo; delete item.node.dataset.comboGroup; }
@@ -432,8 +433,22 @@
         observe(item.node); stats.replaced++;
         rows.unobserve(item.node); rows.observe(item.node);
       }
-      const counter = (item.fragment || item.node).querySelector('.combo');
-      if (counter) counter.textContent = record.combo > 1 ? record.combo + '× combo' : '';
+      // The byline is hidden by the row class, not by replacing the emote.
+      // Keep the original child nodes and their animation on promotion or update.
+      if (hasCombo || hadCombo) {
+        const row = item.fragment || item.node;
+        let counter = row.lastElementChild;
+        if (!counter?.classList.contains('combo')) counter = null;
+        if (hasCombo) {
+          if (!counter) {
+            counter = document.createElement('span'); counter.className = 'combo';
+            counter.setAttribute('aria-hidden', 'true');
+            row.append(counter);
+          }
+          const label = record.combo + '× combo';
+          if (counter.textContent !== label) counter.textContent = label;
+        } else counter?.remove();
+      }
     }
     if (data.ids || delta) {
       if (retiredHeight) content.style.paddingTop = retiredHeight + 'px';
