@@ -1,5 +1,32 @@
 import Foundation
 
+// Session-only, never a copy of whispers or local command arguments.
+struct ChatSentHistory {
+  private(set) var messages: [String] = []
+  private var cursor: Int?
+  var recalled: String? { cursor.map { messages[$0] } }
+
+  mutating func record(_ text: String, recipient: String?) {
+    guard recipient == nil, !text.isEmpty, !text.hasPrefix("/") || text.hasPrefix("/me ") else { return }
+    cursor = nil
+    guard messages.last != text else { return }
+    messages.append(text)
+    if messages.count > 20 { messages.removeFirst() }
+  }
+
+  mutating func endRecall() { cursor = nil }
+
+  // Never replace a draft. Once the recalled text is edited it is a new draft.
+  mutating func move(older: Bool, draft: String) -> String? {
+    guard draft.isEmpty || draft == recalled else { cursor = nil; return nil }
+    let next = (cursor ?? messages.count) + (older ? -1 : 1)
+    if next == messages.count { cursor = nil; return "" }
+    guard messages.indices.contains(next) else { return nil }
+    cursor = next
+    return messages[next]
+  }
+}
+
 // Keep composer-only actions local. A /w command with an explicit recipient
 // still sends its message verbatim, even if the body starts with a slash.
 enum ChatComposer {

@@ -142,6 +142,17 @@ struct ContentView: View {
     .onChange(of: chat.requestedReply) { _, nick in
       if let nick { chat.activeRecipient = nil; draft = nick + " "; chat.requestedReply = nil }
     }
+    .onChange(of: draft) { _, text in
+      if let recalled = chat.sentHistory.recalled, text != recalled { chat.sentHistory.endRecall() }
+    }
+    .onChange(of: chat.activeRecipient) { _, _ in
+      if chat.sentHistory.recalled == draft { draft = "" }
+      chat.sentHistory.endRecall()
+    }
+    .onChange(of: chat.identity) { _, _ in
+      if chat.sentHistory.recalled == draft { draft = "" }
+      chat.sentHistory = ChatSentHistory()
+    }
     .background(.black)
     .statusBarHidden(true)
     .persistentSystemOverlays(controls.visible ? .visible : .hidden)
@@ -225,12 +236,25 @@ struct ContentView: View {
       }.padding(12)
       HStack {
         Button { emotePicker = true } label: { Image(systemName: "face.smiling") }.accessibilityLabel("Choose emote")
+        if chat.activeRecipient == nil, !sending, !chat.sentHistory.messages.isEmpty,
+          draft.isEmpty || chat.sentHistory.recalled == draft {
+          Button { recall(older: true) } label: { Image(systemName: "clock.arrow.circlepath") }
+            .accessibilityLabel("Recall previous message").keyboardShortcut(.upArrow, modifiers: .control)
+          if chat.sentHistory.recalled != nil {
+            Button { recall(older: false) } label: { Image(systemName: "arrow.down") }
+              .accessibilityLabel("Recall next message or clear").keyboardShortcut(.downArrow, modifiers: .control)
+          }
+        }
         if UserDefaults.standard.object(forKey: "chatAutocomplete") as? Bool ?? true {
           ChatCompletionBar(draft: $draft, users: chat.users, emotes: emotes, account: chat.account,
             whisper: chat.activeRecipient != nil, ignored: chat.ignored)
         }
       }.padding(.horizontal, 12).padding(.bottom, 6)
     }.background(Color(.systemBackground))
+  }
+
+  private func recall(older: Bool) {
+    if let text = chat.sentHistory.move(older: older, draft: draft) { draft = text }
   }
 
   private func send() {

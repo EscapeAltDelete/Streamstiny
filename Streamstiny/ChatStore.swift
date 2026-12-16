@@ -3,6 +3,7 @@ import Observation
 
 @MainActor @Observable final class ChatStore {
   private(set) var messages: [ChatMessage] = []
+  var sentHistory = ChatSentHistory()
   private(set) var connected = false
   private(set) var pinned: ChatMessage?
   private(set) var hasSession = DestinyAccount.hasSession
@@ -221,6 +222,7 @@ import Observation
         return await vote(number)
       }
       let frame = try ChatProtocol.encode(text: text, recipient: recipient)
+      let sender = identity
       if let recipient { pendingWhispers.append((recipient, text)) }
       do { try await connection.send(frame) }
       catch {
@@ -229,6 +231,7 @@ import Observation
         }
         throw error
       }
+      if sender == identity { sentHistory.record(text, recipient: recipient) }
       return true
     } catch {
       self.error = error.localizedDescription
