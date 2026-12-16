@@ -4,6 +4,8 @@ import MediaPlayer
 import Observation
 @preconcurrency import Network
 import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 @MainActor @Observable final class NativePlayback: NSObject, AVPictureInPictureControllerDelegate {
   private(set) var hls: HLSPlayback?
@@ -632,6 +634,8 @@ struct PlayerView: View {
   let controls: PlaybackControls
   let library: StreamLibrary
   var statisticsObscured = false
+  var chatOpeningSwipe: ChatOpeningSwipe? = nil
+  var openChat: () -> Void = {}
   let addStream: () -> Void
   let toggleChat: () -> Void
   @Environment(\.scenePhase) private var scenePhase
@@ -643,19 +647,21 @@ struct PlayerView: View {
   @AppStorage("targetBuffer") private var targetBuffer = 3.0
   @AppStorage("highestQuality") private var highestQuality = false
   @AppStorage("showBitrate") private var showBitrate = false
+  @AppStorage(PlaybackTapTiming.preferenceKey) private var tapDelayMS = PlaybackTapTiming.defaultDelayMS
 
   var body: some View {
     @Bindable var controls = controls
     ZStack {
       NativeVideoLayer(
         playback: playback, sourceID: source.id,
+        tapDelayMS: tapDelayMS, gesturesEnabled: gesturesEnabled,
         tap: { count in
-          guard scenePhase == .active else { return }
           controls.tap(count: count, doubleTapEnabled: doubleTapEnabled, toggleChat: toggleChat)
         },
         hold: { active in
           if active { playback.beginCatchUp() } else { playback.endCatchUp() }
-        }, doubleTapEnabled: doubleTapEnabled
+        }, doubleTapEnabled: doubleTapEnabled,
+        chatOpeningSwipe: chatOpeningSwipe, openChat: openChat
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       if playback.playbackRate > 1,
@@ -732,9 +738,11 @@ struct PlayerView: View {
       automatic: automaticCatchUp, target: targetBuffer, highest: highestQuality, showBitrate: showBitrate)
   }
 
-  private var statisticsVisible: Bool {
-    controls.visible && !statisticsObscured && !controls.settingsPresented && !controls.menuPresented && scenePhase == .active
+  private var gesturesEnabled: Bool {
+    !statisticsObscured && !controls.settingsPresented && !controls.menuPresented && scenePhase == .active
   }
+
+  private var statisticsVisible: Bool { controls.visible && gesturesEnabled }
 
   private var speedLabel: String {
     playback.playbackRate.formatted(.number.precision(.fractionLength(0...1))) + "×"
@@ -802,39 +810,43 @@ struct StreamStatistics: View {
 struct PlaybackSettings: View {
   let playback: NativePlayback
   @Environment(\.dismiss) private var dismiss
+  private enum Page: Hashable { case playback, quality, server }
+
   var body: some View {
     NavigationStack {
       List {
-        NavigationLink { PlaybackPreferencesView() } label: {
-          Label("Playback", systemImage: "play.circle")
-        }
-        NavigationLink { resolutionSettings } label: {
-          Label("Quality", systemImage: "sparkles.tv")
-        }
+        NavigationLink(value: Page.playback) { Label("Playback", systemImage: "play.circle") }
+        NavigationLink(value: Page.quality) { Label("Quality", systemImage: "sparkles.tv") }
         if playback.supportsEdges {
-          NavigationLink { serverSettings } label: {
-            Label("AngelThump server", systemImage: "network")
-          }
+          NavigationLink(value: Page.server) { Label("AngelThump server", systemImage: "network") }
         }
         Button { playback.reload() } label: { Label("Reload stream", systemImage: "arrow.clockwise") }
       }
       .listStyle(.insetGrouped)
       .navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+      .navigationDestination(for: Page.self) { page in
+        switch page {
+        case .playback: PlaybackPreferencesView()
+        case .quality: PlaybackQualitySettings(playback: playback)
+        case .server: PlaybackServerSettings(playback: playback)
+        }
+      }
     }
     .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
   }
+}
 
-  private var resolutionSettings: some View {
+private struct PlaybackQualitySettings: View {
+  let playback: NativePlayback
+
+  var body: some View {
     List {
       qualityRow("Automatic", id: nil)
       ForEach(playback.variants) { variant in
         qualityRow(variant.label + (variant.externalMedia ? " · limit" : ""), id: variant.id)
       }
-      Section {
-        if !playback.resolution.isEmpty { LabeledContent("Playing", value: playback.resolution) }
-        LabeledContent("Buffered", value: playback.buffered.formatted(.number.precision(.fractionLength(1))) + " s")
-      }
+      Section { PlaybackQualityInfo(playback: playback) }
       if playback.discovering { ProgressView("Loading qualities…") }
       else if playback.variants.isEmpty { Text("No selectable qualities").foregroundStyle(.secondary) }
       if playback.switching { ProgressView("Applying resolution…") }
@@ -847,26 +859,42 @@ struct PlaybackSettings: View {
     }.navigationTitle("Quality").navigationBarTitleDisplayMode(.inline)
   }
 
-  private var serverSettings: some View {
+  private func qualityRow(_ title: String, id: String?) -> some View {
+    Button { playback.chooseQuality(id) } label: {
+      PlaybackSettingsRow(title: title, selected: playback.qualityID == id)
+    }.disabled(playback.switching || playback.loading)
+  }
+}
+
+private struct PlaybackQualityInfo: View {
+  let playback: NativePlayback
+  var body: some View {
+    // Buffer changes should only invalidate this status, not the quality list.
+    if !playback.resolution.isEmpty { LabeledContent("Playing", value: playback.resolution) }
+    LabeledContent("Buffered", value: playback.buffered.formatted(.number.precision(.fractionLength(1))) + " s")
+  }
+}
+
+private struct PlaybackServerSettings: View {
+  let playback: NativePlayback
+  var body: some View {
     List {
       Button { playback.chooseEdge(nil) } label: {
-        selectionRow("Provider default", selected: playback.edge == nil)
+        PlaybackSettingsRow(title: "Provider default", selected: playback.edge == nil)
       }
       ForEach(AngelEdge.allCases) { edge in
         Button { playback.chooseEdge(edge) } label: {
-          selectionRow(edge.name, selected: playback.edge == edge)
+          PlaybackSettingsRow(title: edge.name, selected: playback.edge == edge)
         }
       }
     }.disabled(playback.switching || playback.loading).navigationTitle("AngelThump server").navigationBarTitleDisplayMode(.inline)
   }
+}
 
-  private func qualityRow(_ title: String, id: String?) -> some View {
-    Button { playback.chooseQuality(id) } label: {
-      selectionRow(title, selected: playback.qualityID == id)
-    }.disabled(playback.switching || playback.loading)
-  }
-
-  private func selectionRow(_ title: String, selected: Bool) -> some View {
+private struct PlaybackSettingsRow: View {
+  let title: String
+  let selected: Bool
+  var body: some View {
     HStack {
       Text(title)
       Spacer()
@@ -878,9 +906,13 @@ struct PlaybackSettings: View {
 private struct NativeVideoLayer: UIViewRepresentable {
   let playback: NativePlayback
   let sourceID: String
+  let tapDelayMS: Int
+  let gesturesEnabled: Bool
   let tap: (Int) -> Void
   let hold: (Bool) -> Void
   let doubleTapEnabled: Bool
+  let chatOpeningSwipe: ChatOpeningSwipe?
+  let openChat: () -> Void
   func makeCoordinator() -> NativePlayback { playback }
   func makeUIView(context: Context) -> VideoSurface {
     let view = VideoSurface()
@@ -899,21 +931,45 @@ private struct NativeVideoLayer: UIViewRepresentable {
     view.setRenderingView(engine?.view, sourceID: sourceID, videoSize: engine?.naturalSize ?? .zero)
     view.tap = tap
     view.hold = hold
+    view.openChat = openChat
+    view.chatOpeningSwipe = chatOpeningSwipe
+    view.configureGestures(delayMS: tapDelayMS, enabled: gesturesEnabled)
     view.configureAccessibility(resolution: playback.resolution, chatEnabled: doubleTapEnabled)
   }
   static func dismantleUIView(_ view: VideoSurface, coordinator: NativePlayback) {
     view.cancelHold()
+    view.cancelTap()
     view.hold = nil
     view.tap = nil
+    view.openChat = nil
     guard !coordinator.pipActive, UIApplication.shared.applicationState == .active else { return }
     view.setRenderingView(nil)
+  }
+}
+
+// Observe the next touch as it starts, not just when another tap is
+// recognized. UIKit still rejects moved, held and multi-finger touches.
+private final class PlaybackTapRecognizer: UITapGestureRecognizer {
+  var contactBegan: ((UITouch?) -> Void)?
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    contactBegan?(touches.count == 1 ? touches.first : nil)
+    super.touchesBegan(touches, with: event)
   }
 }
 
 final class VideoSurface: UIView {
   var tap: ((Int) -> Void)?
   var hold: ((Bool) -> Void)?
+  var openChat: (() -> Void)?
+  var chatOpeningSwipe: ChatOpeningSwipe?
+  private var tapDelayMS = PlaybackTapTiming.defaultDelayMS
+  private var gesturesEnabled = true
+  private var tapSequence = PlaybackTapSequence()
+  private var singleTap: Task<Void, Never>?
   private var holding = false
+  private var panningPicture = false
+  private var openingSwipe: ChatOpeningSwipe?
   private let picture = UIView()
   private weak var renderingView: UIView?
   private var sourceID: String?
@@ -941,24 +997,32 @@ final class VideoSurface: UIView {
     addGestureRecognizer(pinch)
     addGestureRecognizer(pan)
 
-    let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-    let double = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-    double.numberOfTapsRequired = 2
-    // Recognise doubles even in portrait (where they deliberately do nothing)
-    // so the first tap cannot briefly put the play button under the second.
-    single.require(toFail: double)
-    for tap in [single, double] {
-      tap.require(toFail: pan)
-      tap.require(toFail: pinch)
-      tap.require(toFail: press)
-      addGestureRecognizer(tap)
+    let tap = PlaybackTapRecognizer(target: self, action: #selector(tapped(_:)))
+    tap.contactBegan = { [weak self] touch in
+      guard let self else { return }
+      singleTap?.cancel()
+      singleTap = nil
+      if let touch, gesturesEnabled {
+        tapSequence.contactBegan(at: touch.timestamp, point: touch.location(in: self))
+      } else {
+        tapSequence = PlaybackTapSequence()
+      }
     }
+    tap.require(toFail: pan)
+    tap.require(toFail: pinch)
+    tap.require(toFail: press)
+    addGestureRecognizer(tap)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func setRenderingView(_ view: UIView?, sourceID: String? = nil, videoSize: CGSize = .zero) {
     // A stream switch can reuse the same decoder and rendering view.
+    if self.sourceID != sourceID {
+      cancelTap()
+      panningPicture = false
+      openingSwipe = nil
+    }
     if self.sourceID != sourceID || renderingView !== view {
       self.sourceID = sourceID
       zoom = VideoZoom()
@@ -993,26 +1057,80 @@ final class VideoSurface: UIView {
   }
 
   @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
-    guard recognizer.state == .began || recognizer.state == .changed else { return }
+    guard gesturesEnabled, recognizer.state == .began || recognizer.state == .changed else { return }
+    if recognizer.state == .began {
+      cancelTap()
+      openingSwipe = nil
+    }
     let point = recognizer.location(in: self)
     updateZoom(by: recognizer.scale, around: CGPoint(x: point.x - bounds.midX, y: point.y - bounds.midY))
     recognizer.scale = 1
   }
 
   @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
-    guard zoom.scale > 1, recognizer.state == .began || recognizer.state == .changed else { return }
-    updateZoom(translation: recognizer.translation(in: self))
-    recognizer.setTranslation(.zero, in: self)
+    if recognizer.state == .began {
+      cancelTap()
+      panningPicture = gesturesEnabled && zoom.scale > 1
+      openingSwipe = gesturesEnabled && zoom.scale == 1 ? chatOpeningSwipe : nil
+    }
+    switch recognizer.state {
+    case .began, .changed, .ended:
+      let translation = recognizer.translation(in: self)
+      if gesturesEnabled, panningPicture {
+        updateZoom(translation: translation)
+        recognizer.setTranslation(.zero, in: self)
+      } else if gesturesEnabled, recognizer.state == .ended, let openingSwipe,
+        openingSwipe == chatOpeningSwipe, openingSwipe.opensChat(translation: translation, zoomScale: zoom.scale) {
+        openChat?()
+      }
+    default: break
+    }
+    if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+      panningPicture = false
+      openingSwipe = nil
+    }
   }
 
   @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
-    guard window != nil, !holding else { return }
-    tap?(recognizer.numberOfTapsRequired)
+    guard gesturesEnabled, window != nil, !holding, recognizer.state == .recognized else { return }
+    switch tapSequence.recognized(at: ProcessInfo.processInfo.systemUptime,
+      point: recognizer.location(in: self), delayMS: tapDelayMS) {
+    case .doubleTap:
+      tap?(2)
+    case .wait(let milliseconds):
+      singleTap?.cancel()
+      singleTap = Task { [weak self] in
+        do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
+        guard !Task.isCancelled, let self else { return }
+        singleTap = nil
+        guard gesturesEnabled, window != nil, !holding, tapSequence.confirmSingle() else { return }
+        tap?(1)
+      }
+    }
+  }
+
+  func configureGestures(delayMS: Int, enabled: Bool) {
+    let delay = PlaybackTapTiming.normalized(delayMS)
+    if tapDelayMS != delay || gesturesEnabled != enabled {
+      cancelTap()
+      panningPicture = false
+      openingSwipe = nil
+    }
+    tapDelayMS = delay
+    gesturesEnabled = enabled
+  }
+
+  func cancelTap() {
+    singleTap?.cancel()
+    singleTap = nil
+    tapSequence = PlaybackTapSequence()
   }
 
   @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
     switch recognizer.state {
     case .began:
+      guard gesturesEnabled else { return }
+      cancelTap()
       holding = true
       hold?(true)
     case .ended, .cancelled, .failed:
@@ -1029,24 +1147,33 @@ final class VideoSurface: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { cancelHold() }
+    if window == nil {
+      cancelHold()
+      cancelTap()
+      panningPicture = false
+      openingSwipe = nil
+    }
   }
 
   func configureAccessibility(resolution: String, chatEnabled: Bool) {
     self.resolution = resolution
     guard self.chatEnabled != chatEnabled else { return }
     self.chatEnabled = chatEnabled
+    cancelTap()
     accessibilityHint = "Show or hide playback controls. Hold to catch up at 2 times speed."
     var actions = [UIAccessibilityCustomAction]()
     if chatEnabled {
       actions.append(UIAccessibilityCustomAction(name: "Toggle chat") { [weak self] _ in
-        self?.tap?(2)
+        guard let self, gesturesEnabled, let tap else { return false }
+        cancelTap()
+        tap(2)
         return true
       })
     }
     for (name, factor) in [("Zoom in", CGFloat(2)), ("Zoom out", CGFloat(0.5))] {
       actions.append(UIAccessibilityCustomAction(name: name) { [weak self] _ in
-        guard let self else { return false }
+        guard let self, gesturesEnabled else { return false }
+        cancelTap()
         let previous = zoom.scale
         updateZoom(by: factor)
         return previous != zoom.scale
@@ -1065,7 +1192,9 @@ final class VideoSurface: UIView {
   }
 
   override func accessibilityActivate() -> Bool {
-    tap?(1)
+    guard gesturesEnabled, let tap else { return false }
+    cancelTap()
+    tap(1)
     return true
   }
 }

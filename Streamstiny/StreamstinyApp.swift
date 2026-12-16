@@ -19,6 +19,7 @@ struct ContentView: View {
   @State private var draft = ""
   @State private var chatTools = false
   @State private var emotePicker = false
+  @State private var whispers = false
   @State private var settings = false
   @State private var sources = false
   @State private var controls = PlaybackControls()
@@ -56,8 +57,9 @@ struct ContentView: View {
         PlayerView(
           source: library.selected, blocked: library.banned[library.selected.id],
           doubleTapEnabled: landscape, playback: playback, controls: controls, library: library,
-          statisticsObscured: settings || sources || chatTools || emotePicker || chat.requestedProfile != nil || chat.error != nil,
-          addStream: { sources = true }
+          statisticsObscured: settings || sources || chatTools || emotePicker || whispers || chat.requestedProfile != nil || chat.error != nil,
+          chatOpeningSwipe: ChatOpeningSwipe.direction(landscape: landscape, chatVisible: chatVisible, chatOnLeft: chatOnLeft),
+          openChat: { showChat = true }, addStream: { sources = true }
         ) { showChat.toggle() }
         .frame(
           width: landscape && chatVisible && !overlay ? geometry.size.width - chatExtent : nil,
@@ -75,6 +77,7 @@ struct ContentView: View {
     .sheet(isPresented: $settings) { SettingsView(chat: chat).presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
     .sheet(isPresented: $sources) { AddStreamView(library: library).presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
     .sheet(isPresented: $chatTools) { ChatToolsView(emotes: emotes, chat: chat).presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
+    .sheet(isPresented: $whispers) { ChatWhisperInbox(chat: chat).presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
     .sheet(item: $chat.requestedProfile) { user in ChatUserProfileView(emotes: emotes, initial: user, chat: chat).presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
     .sheet(isPresented: $emotePicker) {
       ChatEmotePicker(emotes: emotes, account: chat.account) { name in draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + name + " " }
@@ -164,28 +167,12 @@ struct ContentView: View {
         Button { chatTools = true } label: {
           Label("Chat tools", systemImage: "person.2")
         }.labelStyle(.iconOnly).accessibilityLabel("Users, whispers, and search")
-        let unread = chat.unreadWhispers.values.reduce(0, +)
-        if unread > 0 { Text("\(unread)").font(.caption.monospacedDigit()).foregroundStyle(.tint) }
         if chat.subOnly > 0 { Text("Tier \(chat.subOnly)+").font(.caption2) }
         if let pinned = chat.pinned, chat.dismissedPin == pinned.id {
           Button { chat.dismissedPin = nil } label: { Image(systemName: "pin") }.accessibilityLabel("Show pinned message")
         }
         ChatPollRevealButton(chat: chat)
         Spacer()
-        Button { chat.hideUnfocused.toggle() } label: {
-          Image(systemName: "line.3.horizontal.decrease.circle")
-            .foregroundStyle(chat.hideUnfocused ? Color.accentColor : .secondary)
-        }
-        .frame(minWidth: 32, minHeight: 32)
-        .accessibilityIdentifier("hideUnfocusedMessages")
-        .accessibilityLabel("Hide messages from other streams")
-        .accessibilityValue(chat.hideUnfocused ? (chat.watchingFocus ? "Paused while focus is on" : "On") : "Off")
-        .help("Hide messages from users not watching this stream; keep highlighted messages. Paused while fade focus is on.")
-        Button { chat.watchingFocus.toggle() } label: {
-          Image(systemName: "eye").foregroundStyle(chat.watchingFocus ? Color.accentColor : .secondary)
-        }
-        .accessibilityLabel("Focus viewers watching the same stream")
-        .accessibilityValue(chat.watchingFocus ? "On" : "Off")
         Button {
           settings = true
         } label: {
@@ -234,23 +221,42 @@ struct ContentView: View {
               || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           ).accessibilityLabel("Send message")
       }.padding(12)
-      HStack {
-        Button { emotePicker = true } label: { Image(systemName: "face.smiling") }.accessibilityLabel("Choose emote")
-        if chat.activeRecipient == nil, !sending, !chat.sentHistory.messages.isEmpty,
-          draft.isEmpty || chat.sentHistory.recalled == draft {
-          Button { recall(older: true) } label: { Image(systemName: "clock.arrow.circlepath") }
-            .accessibilityLabel("Recall previous message").keyboardShortcut(.upArrow, modifiers: .control)
-          if chat.sentHistory.recalled != nil {
-            Button { recall(older: false) } label: { Image(systemName: "arrow.down") }
-              .accessibilityLabel("Recall next message or clear").keyboardShortcut(.downArrow, modifiers: .control)
-          }
-        }
-        if UserDefaults.standard.object(forKey: "chatAutocomplete") as? Bool ?? true {
-          ChatCompletionBar(draft: $draft, users: chat.users, emotes: emotes, account: chat.account,
-            whisper: chat.activeRecipient != nil, ignored: chat.ignored)
-        }
-      }.padding(.horizontal, 12).padding(.bottom, 6)
+      composerToolbar
     }.background(Color(.systemBackground))
+  }
+
+  private var composerToolbar: some View {
+    let toolbar = ChatComposerToolbar(chat: chat, openEmotes: { emotePicker = true }, openWhispers: { whispers = true })
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4) {
+        toolbar
+        composerExtras
+        Spacer(minLength: 0)
+      }
+      // The control order and touch targets stay fixed in a narrow chat column.
+      VStack(alignment: .leading, spacing: 2) {
+        ScrollView(.horizontal, showsIndicators: false) { toolbar }
+        composerExtras
+      }
+    }.padding(.horizontal, 12).padding(.bottom, 6)
+  }
+
+  private var composerExtras: some View {
+    HStack(spacing: 6) {
+      if chat.activeRecipient == nil, !sending, !chat.sentHistory.messages.isEmpty,
+        draft.isEmpty || chat.sentHistory.recalled == draft {
+        Button { recall(older: true) } label: { Image(systemName: "clock.arrow.circlepath") }
+          .accessibilityLabel("Recall previous message").keyboardShortcut(.upArrow, modifiers: .control)
+        if chat.sentHistory.recalled != nil {
+          Button { recall(older: false) } label: { Image(systemName: "arrow.down") }
+            .accessibilityLabel("Recall next message or clear").keyboardShortcut(.downArrow, modifiers: .control)
+        }
+      }
+      if UserDefaults.standard.object(forKey: "chatAutocomplete") as? Bool ?? true {
+        ChatCompletionBar(draft: $draft, users: chat.users, emotes: emotes, account: chat.account,
+          whisper: chat.activeRecipient != nil, ignored: chat.ignored)
+      }
+    }
   }
 
   private func recall(older: Bool) {

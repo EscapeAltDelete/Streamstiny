@@ -13,7 +13,7 @@ import Observation
   private let timeout: Duration = .seconds(3)
 
   func tap(count: Int, doubleTapEnabled: Bool = true, toggleChat: () -> Void) {
-    // UIKit has already disambiguated the gesture. A double tap must never
+    // The player surface has already disambiguated the gesture. A double tap must never
     // show, hide or extend the lifetime of the playback controls.
     if count == 2, doubleTapEnabled { toggleChat() }
     guard count == 1 else { return }
@@ -41,6 +41,80 @@ import Observation
       self?.visible = false
       self?.timer = nil
     }
+  }
+}
+
+enum PlaybackTapTiming {
+  static let preferenceKey = "playerTapDelayMS"
+  static let range = 250...500
+  static let defaultDelayMS = 300
+  static let stepMS = 25
+
+  static func normalized(_ milliseconds: Int) -> Int {
+    let clamped = min(range.upperBound, max(range.lowerBound, milliseconds))
+    let steps = (clamped - range.lowerBound + stepMS / 2) / stepMS
+    return range.lowerBound + steps * stepMS
+  }
+
+  static func seconds(_ milliseconds: Int) -> TimeInterval {
+    TimeInterval(normalized(milliseconds)) / 1_000
+  }
+}
+
+// UIKit validates each tap; this pairs consecutive validated taps without
+// relying on UITapGestureRecognizer's fixed, system double-tap window.
+struct PlaybackTapSequence {
+  enum Decision: Equatable { case wait(milliseconds: Int), doubleTap }
+
+  private struct PendingTap {
+    let point: CGPoint
+    let time: TimeInterval
+    let deadline: TimeInterval
+  }
+
+  private var pending: PendingTap?
+  private var possibleDoubleTap = false
+
+  mutating func contactBegan(at time: TimeInterval, point: CGPoint) {
+    possibleDoubleTap = false
+    if let pending, time >= pending.time, time <= pending.deadline {
+      let dx = point.x - pending.point.x, dy = point.y - pending.point.y
+      possibleDoubleTap = dx * dx + dy * dy <= 44 * 44
+    }
+    // A second touch supersedes the first, even if it then turns into a
+    // swipe, hold or pinch. Never reveal controls under a finger in flight.
+    pending = nil
+  }
+
+  mutating func recognized(at time: TimeInterval, point: CGPoint, delayMS: Int) -> Decision {
+    if possibleDoubleTap {
+      possibleDoubleTap = false
+      return .doubleTap
+    }
+    let delay = PlaybackTapTiming.normalized(delayMS)
+    pending = PendingTap(point: point, time: time, deadline: time + PlaybackTapTiming.seconds(delay))
+    return .wait(milliseconds: delay)
+  }
+
+  mutating func confirmSingle() -> Bool {
+    guard pending != nil else { return false }
+    pending = nil
+    return true
+  }
+}
+
+enum ChatOpeningSwipe {
+  case leftward, rightward
+
+  static func direction(landscape: Bool, chatVisible: Bool, chatOnLeft: Bool) -> Self? {
+    guard landscape, !chatVisible else { return nil }
+    return chatOnLeft ? .rightward : .leftward
+  }
+
+  func opensChat(translation: CGPoint, zoomScale: CGFloat) -> Bool {
+    guard zoomScale == 1 else { return false }
+    let inward = self == .leftward ? -translation.x : translation.x
+    return inward >= 44 && inward > abs(translation.y) * 1.5
   }
 }
 
