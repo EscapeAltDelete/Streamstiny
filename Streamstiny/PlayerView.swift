@@ -640,6 +640,7 @@ struct PlayerView: View {
   @AppStorage("kickLowLatency") private var kickLowLatency = false
   @AppStorage("youtubeLowLatency") private var youtubeLowLatency = false
   @AppStorage("angelthumpLowLatency") private var angelthumpLowLatency = false
+  @AppStorage("linkersLowLatency") private var linkersLowLatency = false
   @AppStorage("automaticCatchUp") private var automaticCatchUp = false
   @AppStorage("targetBuffer") private var targetBuffer = 3.0
   @AppStorage("highestQuality") private var highestQuality = false
@@ -704,6 +705,9 @@ struct PlayerView: View {
     }
     .onChange(of: angelthumpLowLatency) { _, _ in
       if source.provider == .angelthump { playback.reload() }
+    }
+    .onChange(of: linkersLowLatency) { _, _ in
+      if source.provider == .linkers { playback.reload() }
     }
     .onChange(of: automaticCatchUp) { _, _ in configurePlayback() }
     .onChange(of: targetBuffer) { _, _ in configurePlayback() }

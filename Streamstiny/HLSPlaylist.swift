@@ -98,6 +98,7 @@ enum HLSLowLatency {
     case .kick: return UserDefaults.standard.bool(forKey: "kickLowLatency")
     case .youtube: return UserDefaults.standard.bool(forKey: "youtubeLowLatency")
     case .angelthump: return UserDefaults.standard.bool(forKey: "angelthumpLowLatency")
+    case .linkers: return UserDefaults.standard.bool(forKey: "linkersLowLatency")
     default: return false
     }
   }

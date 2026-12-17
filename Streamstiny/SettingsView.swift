@@ -40,6 +40,7 @@ struct PlaybackPreferencesView: View {
   @AppStorage("kickLowLatency") private var kickLowLatency = false
   @AppStorage("youtubeLowLatency") private var youtubeLowLatency = false
   @AppStorage("angelthumpLowLatency") private var angelthumpLowLatency = false
+  @AppStorage("linkersLowLatency") private var linkersLowLatency = false
   @AppStorage("twitchAdBlocking") private var twitchAdBlocking = false
   @AppStorage("showViewers") private var showViewers = false
   @AppStorage("showDGGViewers") private var showDGGViewers = false
@@ -81,6 +82,11 @@ struct PlaybackPreferencesView: View {
         Toggle("Low latency", isOn: $angelthumpLowLatency)
       } header: { Text("AngelThump") } footer: {
         Text("Starts closer to the live edge using completed segments. This is not early-segment streaming and may buffer more on slower connections.")
+      }
+      Section {
+        Toggle("Low latency", isOn: $linkersLowLatency)
+      } header: { Text("Linkers") } footer: {
+        Text("Starts closer to the live edge using completed segments. May buffer more on slower connections.")
       }
       Section("Stream information") {
         Toggle("Show Bitrate", isOn: $showBitrate)
