@@ -647,8 +647,7 @@ struct PlayerView: View {
   @AppStorage("showBitrate") private var showBitrate = false
   @AppStorage(PlaybackTapTiming.preferenceKey) private var tapDelayMS = PlaybackTapTiming.defaultDelayMS
 
-  var body: some View {
-    @Bindable var controls = controls
+  private var videoContent: some View {
     ZStack {
       NativeVideoLayer(
         playback: playback, sourceID: source.id,
@@ -689,6 +688,11 @@ struct PlayerView: View {
     }
     .animation(.easeOut(duration: 0.12), value: controls.visible)
     .background(.black)
+  }
+
+  var body: some View {
+    @Bindable var controls = controls
+    videoContent
     .sheet(isPresented: $controls.settingsPresented) { PlaybackSettings(playback: playback) }
     .task(id: source.id + (blocked ?? "")) {
       configurePlayback()
