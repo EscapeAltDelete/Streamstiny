@@ -1,4 +1,4 @@
-name: Check Linkers reachability
+name: Inspect Nuddel live playback
 on:
   push:
     branches: [diagnostics/linkers-player]
@@ -10,31 +10,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Check public DNS and stream
+      - name: Inspect public player and native bootstrap
         run: |
-          for host in linkers.ooo media.linkers.ooo; do
-            echo "DNS $host"
-            for type in A AAAA; do
-              dig +time=3 +tries=1 +short "$host" "$type"
-              dig +time=3 +tries=1 +short @1.1.1.1 "$host" "$type"
-            done
-          done
           python3 - <<'PY'
-          import urllib.request,json,uuid,urllib.parse
-          def get(url):
-              with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'*/*'}),timeout=10) as r:
-                  data=r.read(10000000)
-                  print('HTTP',r.status,urllib.parse.urlsplit(url).hostname,urllib.parse.urlsplit(url).path,len(data),flush=True)
+          import urllib.request, urllib.parse, json, uuid, re
+          def get(url, headers={}):
+              req=urllib.request.Request(url,headers={'User-Agent':'Streamstiny/0.0.31', 'Accept':'application/json', **headers})
+              with urllib.request.urlopen(req,timeout=10) as r:
+                  data=r.read(2000000).decode('utf-8','replace')
+                  print('HTTP',r.status,r.url,flush=True)
                   return data
-          get('https://linkers.ooo/streaming/embed/player/ozma?autoplay=1')
-          c=json.loads(get('https://linkers.ooo/streaming/api/v1/bootstrap?'+urllib.parse.urlencode({'channel':'ozma','viewer':str(uuid.uuid4())})))['channel']
-          print('STATE',c.get('state') if c else None,flush=True)
-          if c and c.get('playback'):
-              url=c['playback']['url']
-              master=get(url).decode()
-              child=urllib.parse.urljoin(url,next(x for x in master.splitlines() if x and not x.startswith('#')))
-              media=get(child).decode()
-              print('SEGMENTS',media.count('#EXTINF'),flush=True)
-              segment=urllib.parse.urljoin(child,next(x for x in media.splitlines() if x and not x.startswith('#')))
-              get(segment)
+          base='https://linkers.ooo'
+          embed=base+'/streaming/embed/player/nuddel'
+          html=get(embed,{'User-Agent':'Mozilla/5.0','Accept':'text/html'})
+          print('EMBED',html,flush=True)
+          for script in re.findall(r'<script[^>]+src=["\']([^"\']+)',html):
+              url=urllib.parse.urljoin(embed,script)
+              if urllib.parse.urlsplit(url).hostname not in ('linkers.ooo','www.linkers.ooo'): continue
+              js=get(url,{'User-Agent':'Mozilla/5.0','Accept':'*/*'})
+              for match in list(re.finditer(r'bootstrap|playback\.url|lowLatencyMode|webrtc|whep',js,re.I))[:25]:
+                  print('PLAYER',js[max(0,match.start()-140):match.end()+200],flush=True)
+          for channel in ['nuddel','Nuddel']:
+              url=base+'/streaming/api/v1/bootstrap?'+urllib.parse.urlencode({'channel':channel,'viewer':str(uuid.uuid4())})
+              data=get(url)
+              print('NATIVE BOOTSTRAP',data,flush=True)
+              c=json.loads(data).get('channel') or {}
+              p=c.get('playback') or {}
+              if p.get('url') and urllib.parse.urlsplit(p['url']).scheme=='https':
+                  master=get(p['url'])
+                  print('MASTER',master[:5000],flush=True)
+                  if '#EXT-X-STREAM-INF' in master:
+                      child=urllib.parse.urljoin(p['url'],next(x for x in master.splitlines() if x and not x.startswith('#')))
+                      print('MEDIA',get(child)[:5000],flush=True)
           PY
