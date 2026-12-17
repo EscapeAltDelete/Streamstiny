@@ -2,7 +2,7 @@ import Foundation
 
 enum LowLatencyTests {
   static func run() {
-    let keys = ["twitchLowLatency", "kickLowLatency", "youtubeLowLatency", "angelthumpLowLatency"]
+    let keys = ["twitchLowLatency", "kickLowLatency", "youtubeLowLatency", "angelthumpLowLatency", "linkersLowLatency"]
     let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
     defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
     UserDefaults.standard.set(false, forKey: "youtubeLowLatency")
@@ -18,7 +18,11 @@ enum LowLatencyTests {
     precondition(!HLSLowLatency.enabled(for: .twitch) && !HLSLowLatency.enabled(for: .direct))
     for enabled in [false, true] {
       UserDefaults.standard.set(enabled, forKey: "angelthumpLowLatency")
+      UserDefaults.standard.set(!enabled, forKey: "linkersLowLatency")
       precondition(HLSLowLatency.enabled(for: .angelthump) == enabled)
+      precondition(HLSLowLatency.enabled(for: .linkers) == !enabled)
+      precondition(HLSLowLatency.enabled(for: .youtube) && HLSLowLatency.enabled(for: .kick))
+      precondition(!HLSLowLatency.enabled(for: .twitch) && !HLSLowLatency.enabled(for: .direct))
     }
     let complete = """
       #EXTM3U
@@ -39,6 +43,10 @@ enum LowLatencyTests {
     precondition(!expanded.contains("#EXT-X-PREFETCH:"))
     precondition(HLSLowLatency.expand(input, provider: .youtube) == input)
     precondition(HLSLowLatency.expand(input, provider: .angelthump) == input, "AngelThump must not acquire unverified prefetch support")
+    precondition(HLSLowLatency.expand(input, provider: .linkers) == input)
+    let twitchPrefetch = input.replacingOccurrences(of: "#EXT-X-PREFETCH:", with: "#EXT-X-TWITCH-PREFETCH:")
+    precondition(HLSLowLatency.expand(twitchPrefetch, provider: .linkers) == twitchPrefetch,
+      "Linkers uses completed segments, not another provider’s prefetch tags")
     precondition(HLSLowLatency.expand(input, provider: .twitch) == input, "Provider tags must not be confused")
     precondition(HLSLowLatency.expand(complete, provider: .kick) == complete)
     let duplicate = HLSLowLatency.expand(complete + "#EXT-X-PREFETCH:101.ts\n" + pending + pending, provider: .kick)
