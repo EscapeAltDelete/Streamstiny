@@ -144,7 +144,8 @@ actor PlaybackResolver {
       guard ["live", "starting", "reconnecting"].contains(state),
         let playback = channel["playback"] as? [String: Any],
         let address = playback["url"] as? String, let url = URL(string: address),
-        url.host?.lowercased() == "media.linkers.ooo", url.pathExtension.lowercased() == "m3u8"
+        let host = url.host?.lowercased(), host.hasSuffix(".linkers.ooo"),
+        url.pathExtension.lowercased() == "m3u8"
       else { throw PlaybackFailure.unavailable }
       return try media(address)
     case .angelthump:

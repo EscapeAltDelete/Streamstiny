@@ -119,6 +119,14 @@ enum PlaybackResolverTests {
       let variants = try await resolver.variants(at: media.url)
       precondition(variants.count == 1 && variants[0].url.host == "media.linkers.ooo" && PlaybackProtocol.count == 2)
     }
+    let nuddel = StreamSource(provider: .linkers, key: "nuddel")
+    let regionalURL = "https://live-r2.linkers.ooo/live/channel/generation/master.m3u8"
+    let regionalBody = #"{"channel":{"name":"Nuddel","slug":"nuddel","state":"live","playback":{"url":"\#(regionalURL)","protocol":"hls","latencyMode":"standard"}}}"#
+    PlaybackProtocol.prepare([bootstrap: (200, regionalBody), "live-r2.linkers.ooo/live/channel/generation/master.m3u8": (200, master)])
+    let regionalMedia = try await resolver.resolve(nuddel)
+    precondition(regionalMedia.url.absoluteString == regionalURL && PlaybackProtocol.count == 1)
+    let regionalVariants = try await resolver.variants(at: regionalMedia.url)
+    precondition(regionalVariants.count == 1 && regionalVariants[0].url.host == "live-r2.linkers.ooo" && PlaybackProtocol.count == 2)
     for body in [#"{"channel":null}"#, #"{"channel":{"state":"offline","playback":null}}"#] {
       PlaybackProtocol.prepare([bootstrap: (200, body)])
       do { _ = try await resolver.resolve(linkers); preconditionFailure("Offline Linkers channel") }
@@ -128,6 +136,8 @@ enum PlaybackResolverTests {
     for body in [#"{"channel":{"state":"starting","playback":null}}"#,
       #"{"channel":{"state":"reconnecting","playback":null}}"#,
       #"{"channel":{"state":"live","playback":{"url":"https://media.linkers.ooo.evil.example/master.m3u8"}}}"#,
+      #"{"channel":{"state":"live","playback":{"url":"https://live-r2.linkers.ooo.evil.example/master.m3u8"}}}"#,
+      #"{"channel":{"state":"live","playback":{"url":"https://evil-linkers.ooo/master.m3u8"}}}"#,
       #"{"channel":{"state":"live","playback":{"url":"http://media.linkers.ooo/master.m3u8"}}}"#,
       #"{"channel":{"state":"live","playback":{"url":"https://user:password@media.linkers.ooo/master.m3u8"}}}"#,
       #"{"channel":{"state":"live","playback":{"url":"https://media.linkers.ooo/not-a-playlist"}}}"#,
