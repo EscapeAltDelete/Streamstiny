@@ -1,6 +1,8 @@
 import XCTest
 import SwiftUI
 import Vision
+import AVFoundation
+@preconcurrency import KSPlayer
 @testable import ChatBenchmark
 
 // No provider or network access required: exercise the native player surface.
@@ -74,6 +76,41 @@ import Vision
 }
 
 @MainActor final class PlayerAcceptanceTests: XCTestCase {
+  func testAudioGraphWaitsForPCMAndReusesSource() throws {
+    let output = AudioEnginePlayer()
+    defer { output.pause() }
+    func sources() -> [AVAudioSourceNode] {
+      output.engine.attachedNodes.compactMap { $0 as? AVAudioSourceNode }
+    }
+    output.play()
+    XCTAssertTrue(output.needsFirstFrame)
+    XCTAssertFalse(output.engine.isRunning)
+    XCTAssertTrue(sources().isEmpty)
+    XCTAssertFalse(output.engine.attachedNodes.contains { $0 is AVAudioUnitTimePitch })
+
+    let stereo = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    output.prepare(audioFormat: stereo)
+    let original = try XCTUnwrap(sources().first)
+    output.prepare(audioFormat: stereo)
+    XCTAssertTrue(sources().first === original)
+    output.prepare(audioFormat: try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)))
+    XCTAssertEqual(sources().count, 1)
+    XCTAssertFalse(sources().first === original)
+    XCTAssertEqual(output.engine.attachedNodes.filter { $0 is AVAudioUnitTimePitch }.count, 1)
+  }
+
+  func testBufferingProgressDoesNotRefreshPlayback() {
+    var updates = 0
+    let playback = HLSPlayback(url: URL(string: "https://example.com/live.m3u8")!, variant: nil,
+      headers: [:], provider: .direct, playing: false) { updates += 1 }
+    defer { playback.stop() }
+    let before = updates
+    for progress in 0...100 { playback.changeBuffering(player: playback.engine, progress: progress) }
+    XCTAssertEqual(updates, before)
+    playback.changeLoadState(player: playback.engine)
+    XCTAssertEqual(updates, before + 1)
+  }
+
   func testStreamBookmarksPersistWithoutPlayback() throws {
     let suite = "gg.streamstiny.bookmarks." + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -204,11 +241,30 @@ import Vision
       try await Task.sleep(for: .milliseconds(100))
     }
     XCTAssertNotNil(playback.bitrate, playback.error ?? "Missing UI metric; engine=\(playback.hls?.engine.dynamicInfo?.videoBitrate ?? 0), controls=\(controls.visible), app=\(UIApplication.shared.applicationState.rawValue)")
+    let playerEngine = try XCTUnwrap(playback.hls?.engine)
+    if playerEngine.tracks(mediaType: .audio).contains(where: { $0.isEnabled }) {
+      let output = try XCTUnwrap(playerEngine.audioOutput as? AudioEnginePlayer)
+      XCTAssertFalse(output.needsFirstFrame)
+      XCTAssertTrue(output.engine.isRunning)
+      let pitch = try XCTUnwrap(output.engine.attachedNodes.first { $0 is AVAudioUnitTimePitch })
+      let format = pitch.outputFormat(forBus: 0)
+      XCTAssertGreaterThan(format.channelCount, 0)
+      XCTAssertTrue(format.sampleRate.isFinite && format.sampleRate > 0)
+    }
+    XCTAssertEqual(playback.buffered, 0, "Hidden quality info needs no buffer samples with catch-up off")
+    playback.setQualityInfoVisible(true)
+    XCTAssertEqual(playback.buffered, max(0, playerEngine.playableTime - playerEngine.currentPlaybackTime), accuracy: 0.1)
+    playback.setQualityInfoVisible(false)
+    let hiddenBuffer = playback.buffered
+    let metrics = try XCTUnwrap(playerEngine.dynamicInfo)
+    let dropped = metrics.droppedVideoFrameCount
     var measurements = Set<Int64>()
     for _ in 0..<6 {
       if let value = playback.bitrate { measurements.insert(value.bitsPerSecond) }
       try await Task.sleep(for: .seconds(1))
     }
+    XCTAssertEqual(playback.buffered, hiddenBuffer)
+    print("VIDEO_RENDER \(provider.rawValue) fps=\(metrics.displayFPS) dropped=\(Int(metrics.droppedVideoFrameCount) - Int(dropped)) sync=\(metrics.audioVideoSyncDiff)")
     print("DYNAMIC_VIDEO_BITRATE \(provider.rawValue) " + measurements.sorted().map(String.init).joined(separator: ","))
     let displayed = try statisticsText(in: host.view, name: "\(provider.rawValue)-original-statistics")
     XCTAssertTrue(displayed.localizedCaseInsensitiveContains("kbps"), displayed)

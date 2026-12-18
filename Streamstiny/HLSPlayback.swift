@@ -9,6 +9,7 @@ import UIKit
   private var changed: (() -> Void)?
   private var wantsPlayback: Bool
   private var processorMonitor: AudioOutputMonitor?
+  private var hasAudio = false
   private var nextAudioRecovery = 0.0
   private(set) var error: Error?
   private(set) var finished = false
@@ -27,6 +28,7 @@ import UIKit
 
   func replace(url: URL, variant: HLSVariant?, headers: [String: String], provider: StreamSource.Provider, playing: Bool) {
     processorMonitor = nil
+    hasAudio = false
     error = nil
     wantsPlayback = playing
     let options = HLSOptions(url: url, variant: variant, headers: headers, provider: provider, playing: playing)
@@ -89,18 +91,24 @@ import UIKit
   }
 
   private func checkAudioOutput() {
-    guard wantsPlayback, engine.isPlaying else { return }
-    attachAudioMonitor()
-    guard engine.loadState == .playable,
-      ProcessInfo.processInfo.systemUptime >= nextAudioRecovery,
-      processorMonitor?.takeInvalidOutput() == true else { return }
+    guard wantsPlayback, engine.isPlaying, engine.loadState == .playable else { return }
+    // A playable transition can race the first decoded audio frame. Retry only
+    // initial startup, never an interruption or an intentionally paused output.
+    if processorMonitor == nil {
+      if hasAudio, let audio = engine.audioOutput as? AudioEnginePlayer, audio.needsFirstFrame {
+        audio.play()
+      }
+      attachAudioMonitor()
+    }
+    guard let processorMonitor, ProcessInfo.processInfo.systemUptime >= nextAudioRecovery,
+      processorMonitor.takeInvalidOutput() else { return }
     resetAudio(rate: engine.playbackRate)
   }
 
   private func attachAudioMonitor() {
     guard processorMonitor == nil, engine.isReadyToPlay,
-      let audio = engine.audioOutput as? AudioEnginePlayer,
-      let pitch = audio.engine.attachedNodes.first(where: { $0 is AVAudioUnitTimePitch }) else { return }
+      let audio = engine.audioOutput as? AudioEnginePlayer, audio.engine.isRunning else { return }
+    guard let pitch = audio.engine.attachedNodes.first(where: { $0 is AVAudioUnitTimePitch }) else { return }
     processorMonitor = AudioOutputMonitor(node: pitch)
   }
 
@@ -117,13 +125,17 @@ import UIKit
   deinit { ticking?.cancel() }
 
   func readyToPlay(player: some MediaPlayerProtocol) {
-    attachAudioMonitor()
+    hasAudio = engine.tracks(mediaType: .audio).contains { $0.isEnabled }
     if wantsPlayback { engine.play() }
     changed?()
   }
 
-  func changeLoadState(player: some MediaPlayerProtocol) { changed?() }
-  func changeBuffering(player: some MediaPlayerProtocol, progress: Int) { changed?() }
+  func changeLoadState(player: some MediaPlayerProtocol) {
+    attachAudioMonitor()
+    changed?()
+  }
+  // Load-state transitions drive the UI; it never displays percentage progress.
+  func changeBuffering(player: some MediaPlayerProtocol, progress: Int) {}
   func playBack(player: some MediaPlayerProtocol, loopCount: Int) { changed?() }
   func finish(player: some MediaPlayerProtocol, error: Error?) {
     finished = true

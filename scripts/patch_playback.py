@@ -36,12 +36,120 @@ def apply(path, original_hash, patched_hash, replacements):
 
 apply(path, original_hash, patched_hash, [(original, replacement)])
 
-# Supply defined samples on the pinned player's early render returns, including
-# the first callback after an audio reset and callbacks during a format change.
+# The header can contain a provisional layout/rate. The engine primes itself
+# from decoded PCM when KSPlayer marks the queues playable.
+apply(path.with_name("KSMEPlayer.swift"),
+      "a80729b7bdb5c46eda68523a9833ee66d41e6cfdb626bcb97bb7b92b50c7b272",
+      "12f9a9c0c1f8912c2181a3e35524896cc2e3bc790f0a6346d4d37b8c14a0f66e",
+      [("            if let audioDescriptor {",
+        "            if let audioDescriptor, !(audioOutput is AudioEnginePlayer) {")])
+
+# Keep streams with incomplete headers available for probing without asking
+# Core Media to interpret an invalid audio stream description.
+apply(path.with_name("FFmpegAssetTrack.swift"),
+      "5371a40a89bf365845ccddcdefb37f9667face5d4ebb30d33a0f1443e00c116e",
+      "70f28e0755dd3695eb0890d2c9a7a22fabd9e299b6407c601948a1a7ca9036fa",
+      [("            audioDescriptor = AudioDescriptor(codecpar: codecpar)",
+        """            guard codecpar.ch_layout.nb_channels >= 0 else { return nil }
+            audioDescriptor = AudioDescriptor(codecpar: codecpar)"""),
+       ("            _ = CMAudioFormatDescriptionCreate(",
+        """            if channelsPerFrame > 0, codecpar.sample_rate > 0 {
+                _ = CMAudioFormatDescriptionCreate("""),
+       ("            if let name = av_get_sample_fmt_name(sampleFormat) {",
+        """            }
+            if let name = av_get_sample_fmt_name(sampleFormat) {""")])
+
+# Skip incomplete PCM frames without failing the track. Wait for a real frame
+# before allocating the converter, and never initialize a failed allocation.
+apply(path.with_name("FFmpegDecode.swift"),
+      "009c3b677d56acfeb2d78eb7614e448c1e9df57370d2b65ec2593827cedea435",
+      "448dcea62027eb0e1aa93ad6f37c0ba362b490a9903d44ed5b04a084b5d18844",
+      [("                        var frame = try frameChange.change(avframe: avframe)",
+        """                        if packet.assetTrack.mediaType == .audio {
+                            guard avframe.pointee.sample_rate > 0, avframe.pointee.ch_layout.nb_channels > 0,
+                                  avframe.pointee.nb_samples > 0 else { return }
+                        }
+                        var frame = try frameChange.change(avframe: avframe)""")])
+
+apply(path.with_name("Resample.swift"),
+      "5946ee515124f73a039de33b1fefb967fd87f992d38b319f5a11b20e6107b27a",
+      "29a91c43700626348313357544e134365ee4b49b8f889b7d89f43238fddd0dbc",
+      [("        _ = setup(descriptor: descriptor)\n", ""),
+       ("        var result = swr_alloc_set_opts2", """        guard descriptor.sampleRate > 0, descriptor.channel.nb_channels > 0,
+              descriptor.audioFormat.sampleRate.isFinite, descriptor.audioFormat.sampleRate > 0,
+              descriptor.audioFormat.channelCount > 0 else { return false }
+        let result = swr_alloc_set_opts2"""),
+       ("""        result = swr_init(swrContext)
+        if result < 0 {""",
+        """        if result < 0 || swrContext == nil || swr_init(swrContext) < 0 {"""),
+       ("""        if !(descriptor == avframe.pointee) || outChannel != descriptor.outChannel {
+            let newDescriptor = AudioDescriptor(frame: avframe.pointee)""",
+        """        let matches = descriptor == avframe.pointee
+        if swrContext == nil || !matches || outChannel != descriptor.outChannel {
+            let newDescriptor = matches ? descriptor : AudioDescriptor(frame: avframe.pointee)""")])
+
 apply(path.with_name("AudioEnginePlayer.swift"),
       "b9d8d94e10631f90288f0e0e48bcb681d5ab43e06e1a566bb0213505a90b1e05",
-      "39f62db7064f75017bbd7a23597bfe38ba9edbf6fc54dbd3c77625866579b6e0",
-      [("""            if timestamp.pointee.mSampleTime == 0 {
+      "a50fecd539140a7b57fe007192c22ddb70ac2d11c86efe4414018e7229a7062e",
+      [("    private let timePitch = AVAudioUnitTimePitch()",
+        "    private lazy var timePitch = AVAudioUnitTimePitch()"),
+       ("    public weak var renderSource: OutputRenderSourceDelegate?",
+        """    public private(set) var needsFirstFrame = true
+    public weak var renderSource: OutputRenderSourceDelegate? {
+        didSet { needsFirstFrame = true }
+    }"""),
+       ("""    public required init() {
+        engine.attach(timePitch)
+        if let audioUnit = engine.outputNode.audioUnit {
+            addRenderNotify(audioUnit: audioUnit)
+        }
+        #if !os(macOS)
+        outputLatency = AVAudioSession.sharedInstance().outputLatency
+        #endif
+    }
+
+    public func prepare(audioFormat: AVAudioFormat) {
+        if sourceNodeAudioFormat == audioFormat {
+            return
+        }""",
+        """    public required init() {}
+
+    private static func valid(_ format: AVAudioFormat) -> Bool {
+        format.channelCount > 0 && format.sampleRate.isFinite && format.sampleRate > 0
+    }
+
+    public func prepare(audioFormat: AVAudioFormat) {
+        guard Self.valid(audioFormat), sourceNodeAudioFormat != audioFormat else { return }
+        let isRunning = engine.isRunning
+        if let sourceNode {
+            engine.stop()
+            engine.reset()
+            engine.detach(sourceNode)
+        } else {
+            engine.attach(timePitch)
+            if let audioUnit = engine.outputNode.audioUnit {
+                addRenderNotify(audioUnit: audioUnit)
+            }
+        }
+        #if !os(macOS)
+        outputLatency = AVAudioSession.sharedInstance().outputLatency
+        #endif"""),
+       ("""        let isRunning = engine.isRunning
+        engine.stop()
+        engine.reset()
+""", ""),
+       ('        KSLog("[audio] new sourceNode inputFormat: \\(sourceNode.inputFormat(forBus: 0))")\n', ""),
+       ("""    public func play() {
+        if !engine.isRunning {""",
+        """    public func play() {
+        if !engine.isRunning {
+            if needsFirstFrame {
+                guard let frame = renderSource?.getAudioOutputRender(), Self.valid(frame.audioFormat) else { return }
+                prepare(audioFormat: frame.audioFormat)
+                currentRender = frame
+                needsFirstFrame = false
+            }"""),
+       ("""            if timestamp.pointee.mSampleTime == 0 {
                 return noErr
             }
             self?.audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer(audioBufferList), numberOfFrames: frameCount)""",
@@ -61,6 +169,10 @@ apply(path.with_name("AudioEnginePlayer.swift"),
     }
 
     private func audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer, numberOfFrames: UInt32) {"""),
+       ("""        if let currentRender {
+            let currentPreparePosition""",
+        """        if let currentRender, currentRenderReadOffset > 0 {
+            let currentPreparePosition"""),
        ("""            if sourceNodeAudioFormat != currentRender.audioFormat {
                 runOnMainThread""",
         """            if sourceNodeAudioFormat != currentRender.audioFormat {

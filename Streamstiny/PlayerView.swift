@@ -30,6 +30,7 @@ import UIKit
   private var informationVisible = false
   private var nextBitrateCheck = 0.0
   private(set) var buffered = 0.0
+  @ObservationIgnored private var qualityInfoVisible = false
   private(set) var waitingForAds = false
   private(set) var catchingUp = false
   private(set) var automaticallyCatchingUp = false
@@ -247,6 +248,11 @@ import UIKit
     nextBitrateCheck = 0
     if !visible { clearBitrate() }
     else { updateTime() }
+  }
+
+  func setQualityInfoVisible(_ visible: Bool) {
+    qualityInfoVisible = visible
+    if visible { updateTime() }
   }
 
   private func selectPreferredQuality() {
@@ -491,8 +497,10 @@ import UIKit
         if healthySince == nil { healthySince = Date() }
         if failures > 0, let healthySince, Date().timeIntervalSince(healthySince) >= 30 { failures = 0 }
       } else if healthySince != nil { healthySince = nil }
-      let available = max(0, engine.playableTime - engine.currentPlaybackTime)
-      if buffered != available { buffered = available }
+      if qualityInfoVisible || catchingUp || automaticCatchUp {
+        let available = max(0, engine.playableTime - engine.currentPlaybackTime)
+        if buffered != available { buffered = available }
+      }
       if catchingUp, wantsPlayback {
         hls.setRate(buffered > (engine.playbackRate > 1 ? 0.5 : 1) ? 2 : 1)
       }
@@ -883,6 +891,8 @@ private struct PlaybackQualityInfo: View {
     // Buffer changes should only invalidate this status, not the quality list.
     if !playback.resolution.isEmpty { LabeledContent("Playing", value: playback.resolution) }
     LabeledContent("Buffered", value: playback.buffered.formatted(.number.precision(.fractionLength(1))) + " s")
+      .onAppear { playback.setQualityInfoVisible(true) }
+      .onDisappear { playback.setQualityInfoVisible(false) }
   }
 }
 
