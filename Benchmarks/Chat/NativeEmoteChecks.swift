@@ -100,6 +100,44 @@ import ImageIO
     }
     XCTAssertTrue(coordinator.actions(["id": removed.id]).isEmpty, "Pruning releases the canonical message state")
   }
+  func testLiveMessageWindow() async throws {
+    let chat = ChatStore()
+    let emotes = EmoteStore()
+    func list() -> ChatList {
+      ChatList(messages: [], liveEnd: chat.buffer.messages.endIndex, emotes: emotes, fontSize: 16, timestamps: false,
+        onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { _ in }, chat: chat)
+    }
+    for i in 0..<chat.maximumMessages { chat.system("message \(i)") }
+    await chat.stop()
+    let coordinator = list().makeCoordinator()
+    let web = coordinator.makeWebView()
+    defer { coordinator.stop(); web.removeFromSuperview() }
+    let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
+    window.addSubview(web)
+    web.frame = window.bounds
+    try await waitForRenderer(web)
+    let before: Int = try await javascript(web, "return ChatRenderer.metrics().updates;")
+    coordinator.refresh()
+    let unchanged: Int = try await javascript(web, "return ChatRenderer.metrics().updates;")
+    XCTAssertEqual(unchanged, before)
+    chat.system("new arrival")
+    await chat.stop()
+    coordinator.parent = list()
+    coordinator.refresh()
+    let last = try XCTUnwrap(chat.buffer.messages.last?.id)
+    let metrics: [String: Int] = try await javascript(web, "return ChatRenderer.metrics();")
+    XCTAssertEqual(metrics["updates"], before + 1)
+    XCTAssertEqual(metrics["nodes"], chat.maximumMessages)
+    XCTAssertEqual(metrics["removed"], 1)
+    XCTAssertEqual(metrics["inserted"], chat.maximumMessages + 1)
+    XCTAssertEqual(metrics["replaced"], metrics["inserted"], "Only initial HTML writes for new rows")
+    let tail: String = try await javascript(web, "return document.querySelector('#content').lastElementChild.dataset.message;")
+    XCTAssertEqual(tail, last)
+    chat.filter = "new arrival"
+    coordinator.refresh()
+    let filtered: Int = try await javascript(web, "return ChatRenderer.metrics().nodes;")
+    XCTAssertEqual(filtered, 1)
+  }
   func testNativeEmoteRendering() async throws {
     let emotes = EmoteStore()
     await emotes.load(force: true)

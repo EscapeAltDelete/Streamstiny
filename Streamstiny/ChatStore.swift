@@ -2,7 +2,6 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class ChatStore {
-  private(set) var messages: [ChatMessage] = []
   var sentHistory = ChatSentHistory()
   private(set) var connected = false
   private(set) var pinned: ChatMessage?
@@ -48,6 +47,7 @@ import Observation
   private var eventExpiry: Task<Void, Never>?
   var highlighted: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "highlightedUsers") ?? [])
   private var userRevision = 0
+  private var liveUserRevision = 0
   static let tagColorNames = ["green", "yellow", "orange", "red", "purple", "blue", "sky", "lime", "pink", "black"]
   var tagColors: [String: String] = UserDefaults.standard.dictionary(forKey: "chatTagColors") as? [String: String] ?? [:]
   var tags: [String: String] = UserDefaults.standard.dictionary(forKey: "chatTags") as? [String: String] ?? [:]
@@ -55,14 +55,17 @@ import Observation
   private var pollDismissal: Task<Void, Never>?
   private var lastWhisper: String?
   var lastWhisperRecipient: String? { lastWhisper }
-  var renderingRevision: Int {
+  func renderingRevision(live: Bool = false) -> Int {
     var hasher = Hasher()
     hasher.combine(selectedSource?.id)
     hasher.combine(watchingFocus)
     hasher.combine(hideUnfocused)
-    hasher.combine(identity); hasher.combine(highlighted); hasher.combine(userRevision)
-    for key in tagColors.keys.sorted() { hasher.combine(key); hasher.combine(tagColors[key]) }
-    for key in tags.keys.sorted() { hasher.combine(key); hasher.combine(tags[key]) }
+    hasher.combine(identity); hasher.combine(highlighted)
+    hasher.combine(live ? liveUserRevision : userRevision)
+    hasher.combine(tags); hasher.combine(tagColors)
+    hasher.combine(ignored); hasher.combine(filter); hasher.combine(activeRecipient)
+    hasher.combine(settingsRevision)
+    if live { hasher.combine(buffer.revision) }
     hasher.combine(spotlights.keys.sorted())
     return hasher.finalize()
   }
@@ -73,8 +76,8 @@ import Observation
     connected && identity != nil && !banned && (mutedUntil == nil || mutedUntil! <= Date())
       && (activeRecipient != nil || subOnly == 0 || account?.privileged == true || (account?.tier ?? 0) >= subOnly)
   }
-  var visibleMessages: [ChatMessage] {
-    let source = activeRecipient.flatMap { conversations[$0.lowercased()] } ?? (activeRecipient == nil ? messages : [])
+  func visibleMessages(from start: Int) -> [ChatMessage] {
+    let source = activeRecipient.map { (conversations[$0.lowercased()] ?? [])[...] } ?? buffer.messages[start...]
     let defaults = UserDefaults.standard
     let ignored = self.ignored
     let filter = self.filter
@@ -118,7 +121,7 @@ import Observation
   var error: String?
   var ignored: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "ignoredUsers") ?? [])
   private let connection = DestinySocket()
-  private var buffer = MessageBuffer(capacity: {
+  private(set) var buffer = MessageBuffer(capacity: {
     let saved = UserDefaults.standard.integer(forKey: "maximumChatMessages")
     return saved == 0 ? 1000 : min(5000, max(100, saved))
   }())
@@ -142,6 +145,8 @@ import Observation
         self?.identity = nil
         self?.account = nil
         self?.users = [:]
+        self?.userRevision += 1
+        self?.liveUserRevision += 1
         self?.userRoster.replace(with: [:])
         self?.banned = false
         self?.subOnly = 0
@@ -346,13 +351,10 @@ import Observation
     ignored.remove(nick.lowercased())
     UserDefaults.standard.set(Array(ignored).sorted(), forKey: "ignoredUsers")
   }
-  func clearMessages() { pending.removeAll(); buffer.clear(); messages = [] }
+  func clearMessages() { pending.removeAll(); buffer.replace(with: []) }
   var maximumMessages: Int { buffer.capacity }
   func setMaximumMessages(_ count: Int) {
-    let retained = buffer.messages
-    buffer = MessageBuffer(capacity: min(5000, max(100, count)))
-    buffer.append(retained)
-    messages = buffer.messages
+    buffer.resize(min(5000, max(100, count)))
     UserDefaults.standard.set(buffer.capacity, forKey: "maximumChatMessages")
   }
   func highlight(_ nick: String, enabled: Bool) {
@@ -377,9 +379,13 @@ import Observation
   private func remember(_ user: ChatUser) {
     let id = user.id
     guard users[id] != user else { return }
-    userRevision += 1
+    userChanged(id)
     users[id] = user
     userRoster.update(user, id: id)
+  }
+  private func userChanged(_ id: String) {
+    userRevision += 1
+    if buffer.containsAuthor(id) { liveUserRevision += 1 }
   }
   func system(_ text: String) { enqueue([ChatMessage(payload: ["data": text], kind: "SYSTEM")]) }
   func openConversation(_ nick: String) {
@@ -454,7 +460,7 @@ import Observation
     unreadWhispers.removeAll(); loadedHistory.removeAll(); pendingWhispers.removeAll()
     activeRecipient = nil; lastWhisper = nil; conversationCursor = nil
     moreConversations = false; loadingConversations = false
-    pending.removeAll { $0.whisper }; buffer.removeWhispers(); messages = buffer.messages
+    pending.removeAll { $0.whisper }; buffer.removeWhispers()
     ChatPreferences.clearNotifications()
   }
   private func addWhisper(_ message: ChatMessage, conversation: String, incoming: Bool) {
@@ -522,9 +528,11 @@ import Observation
       if !replayingHistory, !ignored.contains(message.nick.lowercased()) {
         if message.whisper && UserDefaults.standard.bool(forKey: "notifyChatWhispers") {
           ChatPreferences.notify(message)
-        } else if !message.whisper, let identity, message.nick.caseInsensitiveCompare(identity) != .orderedSame,
-          (Self.mentions(identity, in: message.text) || ChatPreferences.highlighted(message.text)),
-          UserDefaults.standard.bool(forKey: "notifyChatMentions") { ChatPreferences.notify(message) }
+        } else if !message.whisper, let identity, UserDefaults.standard.bool(forKey: "notifyChatMentions"),
+          message.nick.caseInsensitiveCompare(identity) != .orderedSame,
+          Self.mentions(identity, in: message.text) || ChatPreferences.highlighted(message.text) {
+          ChatPreferences.notify(message)
+        }
       }
       if message.whisper {
         guard !ignored.contains(message.nick.lowercased()) else { return }
@@ -564,7 +572,6 @@ import Observation
           && pending[index].timestamp <= timestamp { pending[index].removed = true }
         buffer.moderate(nick: target, timestamp: timestamp)
       }
-      messages = buffer.messages
       if identity?.caseInsensitiveCompare(target) == .orderedSame {
         if command == "BAN" { banned = true }
         if ["UNBAN", "UNMUTE"].contains(command) { setMuteExpiry(nil); if command == "UNBAN" { banned = false } }
@@ -576,13 +583,14 @@ import Observation
       system("\(target): \(command.lowercased()) by \(actor)")
     case .names(let list):
       userRevision += 1
+      liveUserRevision += 1
       users = Dictionary(list.filter { !$0.nick.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
       userRoster.replace(with: users)
     case .presence(let joined, let removed):
       for user in joined where !user.nick.isEmpty { remember(user) }
       for nick in removed {
         let id = nick.lowercased()
-        users.removeValue(forKey: id)
+        if users.removeValue(forKey: id) != nil { userChanged(id) }
         userRoster.remove(id)
       }
     case .subOnly(let tier): subOnly = tier
@@ -650,6 +658,5 @@ import Observation
     guard !pending.isEmpty else { return }
     buffer.append(pending)
     pending.removeAll(keepingCapacity: true)
-    messages = buffer.messages
   }
 }

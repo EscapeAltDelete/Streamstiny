@@ -189,11 +189,12 @@ struct ContentView: View {
         ChatEventBar(chat: chat, emotes: emotes, fontSize: fontSize, onStream: { library.select($0) })
       }
       ChatList(
-        messages: emotes.combining(chat.visibleMessages), emotes: emotes,
+        messages: chat.activeRecipient == nil ? [] : emotes.combining(chat.visibleMessages(from: 0)),
+        liveEnd: chat.activeRecipient == nil ? chat.buffer.messages.endIndex : nil, emotes: emotes,
         fontSize: fontSize, timestamps: timestamps,
         onReply: { draft = "\($0) " }, onWhisper: { chat.openConversation($0) },
         onIgnore: { chat.ignore($0) }, onStream: { library.select($0) }, chat: chat,
-        stateRevision: chat.renderingRevision ^ emotes.revision, watchingFocus: chat.watchingFocus
+        stateRevision: chat.renderingRevision(live: chat.activeRecipient == nil) ^ emotes.revision, watchingFocus: chat.watchingFocus
       )
       .accessibilityIdentifier("chat")
       if let status = emotes.status {

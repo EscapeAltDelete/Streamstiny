@@ -53,6 +53,13 @@ import Foundation
     precondition(ranked[4].label == "1080p · Portrait · 60 fps · HEVC")
     precondition(ranked.first?.label == "Source")
     precondition(ranked[1].playbackURL(master: base) == ranked[1].url)
+    let encodings = [5, 8, 6].map {
+      "#EXT-X-STREAM-INF:BANDWIDTH=\($0)000000,RESOLUTION=1920x1080,FRAME-RATE=60\n\($0).m3u8"
+    }
+    for order in [encodings, Array(encodings.reversed()), [encodings[1], encodings[0], encodings[2]]] {
+      let choices = HLSPlaylist.variants("#EXTM3U\n" + order.joined(separator: "\n"), base: base)
+      precondition(choices.count == 1 && choices[0].url.lastPathComponent == "8.m3u8")
+    }
     let external = HLSVariant(url: ranked[1].url, width: 3840, height: 2160, bandwidth: 9000000, frameRate: 60, externalMedia: true)
     precondition(external.playbackURL(master: base) == base, "Keep alternate audio on its master")
     try ChatEncodingTests.run()

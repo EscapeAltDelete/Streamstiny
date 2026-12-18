@@ -48,7 +48,7 @@ private struct ChatEventDetail: View {
       VStack {
         ChatList(messages: [message], emotes: emotes, fontSize: fontSize, timestamps: true,
           onReply: { chat.requestedReply = $0 }, onWhisper: { chat.openConversation($0) },
-          onIgnore: { chat.ignore($0) }, onStream: onStream, chat: chat, stateRevision: chat.renderingRevision ^ emotes.revision)
+          onIgnore: { chat.ignore($0) }, onStream: onStream, chat: chat, stateRevision: chat.renderingRevision() ^ emotes.revision)
         if message.kind.hasPrefix("VESTABOARD_") {
           if let board = message.board { VestaboardView(board: board).padding(.horizontal) }
           ForEach(message.contributors.indices, id: \.self) { index in

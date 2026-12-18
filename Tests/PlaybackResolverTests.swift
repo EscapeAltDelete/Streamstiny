@@ -281,7 +281,7 @@ enum PlaybackResolverTests {
       defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
       UserDefaults.standard.set(true, forKey: "twitchAdBlocking")
       let masterURL = URL(string: "https://test.playback.live-video.net/master.m3u8")!
-      let kickMaster = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,FRAME-RATE=60\nhttps://test.playlist.live-video.net/hd.m3u8\n"
+      let kickMaster = "#EXTM3U\r\n#EXT-X-SESSION-DATA:DATA-ID=\"info\",URI=\"meta.json\"\r\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,FRAME-RATE=60\r\nhttps://test.playlist.live-video.net/hd.m3u8\r\n"
       let kickMedia = """
         #EXTM3U
         #EXT-X-TARGETDURATION:6
@@ -300,6 +300,8 @@ enum PlaybackResolverTests {
           variants: [], resolver: resolver, configuration: config)
         let route = await session.route(masterURL, port: 12345)
         let root = await session.response(path: route.path)
+        precondition(root.text.contains("URI=\"https://test.playback.live-video.net/meta.json\"\n#EXT-X-STREAM-INF:"))
+        precondition(!root.text.contains("\r") && root.text.hasSuffix("\n"))
         let child = URL(string: root.text.components(separatedBy: .newlines).first { $0.hasPrefix("http://127.0.0.1:") }!)!
         let media = await session.response(path: child.path)
         precondition(root.status == 200 && media.status == 200)

@@ -3,6 +3,7 @@ import WebKit
 
 struct ChatList: UIViewRepresentable {
   let messages: [ChatMessage]
+  var liveEnd: Int? = nil
   let emotes: EmoteStore
   let fontSize: Double
   let timestamps: Bool
@@ -18,7 +19,7 @@ struct ChatList: UIViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeUIView(context: Context) -> WKWebView { context.coordinator.makeWebView() }
   func updateUIView(_ view: WKWebView, context: Context) {
-    view.scrollView.backgroundColor = backgroundColor
+    if view.scrollView.backgroundColor != backgroundColor { view.scrollView.backgroundColor = backgroundColor }
     context.coordinator.parent = self
     context.coordinator.refresh()
   }
@@ -28,7 +29,9 @@ struct ChatList: UIViewRepresentable {
     var parent: ChatList
     private var inputs: [String: Input] = [:]
     private var renderContext: RenderContext?
-    private var ids: [String] = []
+    private var ids: ArraySlice<String> = []
+    private var cursor: Int?
+    private var appearance: NSDictionary?
     private var updateRevision = 0
     private var sending = false
     private var pending = false
@@ -85,6 +88,7 @@ struct ChatList: UIViewRepresentable {
     }
     override func reset() {
       inputs.removeAll(); renderContext = nil; ids = []; sending = false; pending = false
+      cursor = nil; appearance = nil
       bottomButton?.layer.removeAllAnimations()
       bottomButton?.alpha = 0; bottomButton?.isHidden = true; bottomButton?.isUserInteractionEnabled = false
     }
@@ -97,28 +101,22 @@ struct ChatList: UIViewRepresentable {
       if formatter.dateFormat != format { formatter.dateFormat = format }
       let options = "\(emotes.catalogRevision):\(parent.timestamps):\(format):\(ChatPreferences.removedMessages):\(rules.configuration):\(defaults.bool(forKey: "previewChatImages")):\(defaults.bool(forKey: "highlightChatTags"))"
       let context = RenderContext(options: options, revision: parent.stateRevision,
-        chatRevision: parent.chat?.renderingRevision, chat: parent.chat.map(ObjectIdentifier.init),
+        chatRevision: parent.chat?.renderingRevision(live: parent.liveEnd != nil), chat: parent.chat.map(ObjectIdentifier.init),
         watchingFocus: parent.watchingFocus, mentionHighlight: !defaults.bool(forKey: "disableMentionHighlight"))
       let reuse = renderContext == context
-      var payload = commonPayload(mode: "chat")
       var updates: [[String: Any]] = []
-      let nextIDs = parent.messages.map(\.id)
-      let order: ChatOrderChange = renderContext == nil ? .replace : .between(ids, nextIDs)
-      switch order {
-      case .unchanged:
-        break
-      case .replace:
-        let retained = Set(nextIDs)
-        revealed.formIntersection(retained)
-        for id in ids where !retained.contains(id) { inputs.removeValue(forKey: id) }
-        payload["ids"] = nextIDs
-      case .slide(let remove, let append):
-        for id in remove { inputs.removeValue(forKey: id); revealed.remove(id) }
-        payload["delta"] = ["count": ids.count, "tail": ids.last ?? "", "remove": remove, "append": append] as [String: Any]
+      var payload = commonPayload(mode: "chat")
+      payload["fontSize"] = UIFontMetrics.default.scaledValue(for: CGFloat(parent.fontSize))
+      if let scroll = webView?.scrollView {
+        payload["interacting"] = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
       }
-      ids = nextIDs
+      let stylesheet = payload.removeValue(forKey: "stylesheet")
+      let styleChanged = appearance?.isEqual(to: payload) != true
+      if styleChanged { appearance = payload as NSDictionary }
+      payload["stylesheet"] = stylesheet
+      let rows = reconcile(incremental: reuse, payload: &payload)
       renderContext = context
-      for message in parent.messages {
+      for message in rows {
         // Existing rows need no derived work until their content or context changes.
         let isRevealed = revealed.contains(message.id)
         if reuse, let previous = inputs[message.id], previous.message == message, previous.revealed == isRevealed { continue }
@@ -133,19 +131,61 @@ struct ChatList: UIViewRepresentable {
           inputs[message.id] = input; updates.append(record)
         }
       }
+      guard !updates.isEmpty || payload["ids"] != nil || payload["delta"] != nil || styleChanged || stylesheet != nil else { return }
       updateRevision += 1
       payload["revision"] = updateRevision
       payload["records"] = updates
-      payload["fontSize"] = UIFontMetrics.default.scaledValue(for: CGFloat(parent.fontSize))
-      if let scroll = webView?.scrollView {
-        payload["interacting"] = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
-      }
       sending = true
       call("update", arguments: ["payload": payload]) { [weak self] in
         guard let self else { return }
         sending = false
         if pending { pending = false; refresh() }
       }
+    }
+    private func reconcile(incremental: Bool, payload: inout [String: Any]) -> [ChatMessage] {
+      let live = parent.liveEnd == nil || parent.chat?.activeRecipient != nil ? nil : parent.chat
+      defer { cursor = live?.buffer.messages.endIndex }
+      if incremental, let live, let cursor, cursor >= live.buffer.messages.startIndex {
+        guard cursor != live.buffer.messages.endIndex else { return [] }
+        let removed = Array(ids.prefix { !live.buffer.retained($0, before: cursor) })
+        // Evicting a combo's anchor can promote one of its hidden participants.
+        let lostCombo = removed.contains { (inputs[$0]?.message.comboNicks.count ?? 0) > 1 }
+        if !lostCombo && (ids.isEmpty || removed.count < ids.count) {
+          let tail = ids.last.flatMap { inputs[$0]?.message }
+          let rows = emotes.combining(live.visibleMessages(from: cursor), after: tail)
+          let appended = rows.dropFirst(rows.first?.id == tail?.id ? 1 : 0).map(\.id)
+          if !appended.contains(where: { inputs[$0] != nil }) {
+            if ids.isEmpty && !appended.isEmpty {
+              payload["ids"] = appended
+              ids = appended[...]
+            } else if !removed.isEmpty || !appended.isEmpty {
+              slide(remove: removed, append: appended, payload: &payload)
+              ids.removeFirst(removed.count)
+              ids.append(contentsOf: appended)
+            }
+            return rows
+          }
+        }
+      }
+      let rows = live.map { emotes.combining($0.visibleMessages(from: $0.buffer.messages.startIndex)) } ?? parent.messages
+      let next = rows.map(\.id)
+      let order: ChatOrderChange = renderContext == nil ? .replace : .between(Array(ids), next)
+      switch order {
+      case .unchanged: break
+      case .replace:
+        let retained = Set(next)
+        revealed.formIntersection(retained)
+        for id in ids where !retained.contains(id) { inputs.removeValue(forKey: id) }
+        payload["ids"] = next
+      case .slide(let remove, let append):
+        slide(remove: remove, append: append, payload: &payload)
+      }
+      ids = next[...]
+      return rows
+    }
+    private func slide(remove: [String], append: [String], payload: inout [String: Any]) {
+      for id in remove { inputs.removeValue(forKey: id); revealed.remove(id) }
+      payload["delta"] = ["count": ids.count, "tail": ids.last ?? "", "remove": remove, "append": append] as [String: Any]
     }
     private func render(_ input: Input, rules: ChatTextRules) -> [String: Any] {
       let message = input.message, user = input.user
@@ -242,6 +282,7 @@ struct ChatList: UIViewRepresentable {
         actions.insert(UIAction(title: revealed.contains(message.id) ? "Hide deleted text" : "Reveal deleted text", image: UIImage(systemName: "eye")) { [weak self] _ in
           guard let self else { return }
           if revealed.contains(message.id) { revealed.remove(message.id) } else { revealed.insert(message.id) }
+          cursor = nil
           refresh()
         }, at: 0)
       }

@@ -42,15 +42,16 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
 
   // Only consecutive eligible public messages with the same single emote join.
   // Keep the first row as the stable anchor, including its author and actions.
-  static func combiningEmotes(_ messages: [Self], canUse: (String, ChatUser) -> Bool) -> [Self] {
+  static func combiningEmotes(_ messages: [Self], after tail: Self? = nil, canUse: (String, ChatUser) -> Bool) -> [Self] {
     var result: [Self] = []
     result.reserveCapacity(messages.count)
-    var previousEmote: String?
+    var previousEmote = tail.flatMap { $0.comboNicks.isEmpty ? nil : $0.emoteText }
     for message in messages {
       if message.kind == "MSG", !message.whisper, !message.removed {
         let word = message.emoteText
         if canUse(word, message.user) {
           if word == previousEmote {
+            if result.isEmpty, let tail { result.append(tail) }
             result[result.count - 1].comboNicks.append(message.nick)
           } else {
             var entry = message
@@ -294,34 +295,61 @@ enum ChatOrderChange: Equatable {
 }
 
 struct MessageBuffer: Sendable {
-  let capacity: Int
-  private(set) var messages: [ChatMessage] = []
-  private var ids: Set<String> = []
+  private(set) var capacity: Int
+  private(set) var messages: ArraySlice<ChatMessage> = []
+  private var positions: [String: Int] = [:]
+  private var lastByAuthor: [String: Int] = [:]
+  private(set) var revision = 0
 
   init(capacity: Int = 1000) {
     self.capacity = max(1, capacity)
   }
 
   mutating func append(_ incoming: [ChatMessage]) {
-    for message in incoming where ids.insert(message.id).inserted {
+    for message in incoming where positions[message.id] == nil {
+      positions[message.id] = messages.endIndex
+      lastByAuthor[message.nick.lowercased()] = messages.endIndex
       messages.append(message)
     }
     if messages.count > capacity {
       let count = messages.count - capacity
-      for message in messages.prefix(count) { ids.remove(message.id) }
+      for message in messages.prefix(count) { positions.removeValue(forKey: message.id) }
       messages.removeFirst(count)
+      // Bound the backing storage retained by the slice.
+      if messages.startIndex >= capacity { replace(with: Array(messages)) }
     }
   }
 
-  mutating func clear() { messages.removeAll(); ids.removeAll() }
+  func retained(_ id: String, before cursor: Int) -> Bool {
+    guard let index = positions[id] else { return false }
+    return index < cursor
+  }
+  func containsAuthor(_ id: String) -> Bool {
+    guard let index = lastByAuthor[id] else { return false }
+    return index >= messages.startIndex
+  }
+  mutating func resize(_ count: Int) {
+    capacity = max(1, count)
+    replace(with: Array(messages.suffix(capacity)))
+  }
+  mutating func replace(with rows: [ChatMessage]) {
+    revision += 1
+    messages = rows[...]
+    positions.removeAll(keepingCapacity: true)
+    lastByAuthor.removeAll(keepingCapacity: true)
+    for (index, message) in rows.enumerated() {
+      positions[message.id] = index
+      lastByAuthor[message.nick.lowercased()] = index
+    }
+  }
   mutating func moderate(nick: String, timestamp: Double) {
     for index in messages.indices where messages[index].nick.caseInsensitiveCompare(nick) == .orderedSame
-      && messages[index].timestamp <= timestamp { messages[index].removed = true }
+      && messages[index].timestamp <= timestamp && !messages[index].removed {
+      messages[index].removed = true
+      revision += 1
+    }
   }
   mutating func removeWhispers() {
-    messages.removeAll { message in
-      guard message.whisper else { return false }
-      ids.remove(message.id); return true
-    }
+    replace(with: messages.filter { !$0.whisper })
   }
 }

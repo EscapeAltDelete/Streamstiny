@@ -24,10 +24,35 @@ enum ChatEncodingTests {
     }
     print("Passed chat encoding, whisper recipient, Unicode, escaping, and length regressions")
     testChatOrder()
+    testMessageWindow()
     testEmoteCombos()
     testComposer()
     testSentHistory()
     testWhisperUnread()
+  }
+
+  private static func testMessageWindow() {
+    let rows = (0..<8).map { ChatMessage(payload: ["uuid": "id-\($0)", "nick": $0 == 0 ? "Bob" : "Alice", "data": "\($0)"], whisper: $0 == 3) }
+    var window = MessageBuffer(capacity: 3)
+    window.append([rows[0], rows[1], rows[1], rows[2]])
+    let cursor = window.messages.endIndex
+    window.append([rows[3]])
+    precondition(!window.containsAuthor("bob") && window.containsAuthor("alice"))
+    precondition(!window.retained(rows[0].id, before: cursor))
+    precondition(window.retained(rows[1].id, before: cursor))
+    precondition(Array(window.messages[cursor...]) == [rows[3]])
+    window.append([rows[0]])
+    precondition(window.containsAuthor("bob"))
+    precondition(!window.retained(rows[0].id, before: cursor), "Reinserted IDs must get a new position")
+    window.removeWhispers()
+    precondition(Array(window.messages) == [rows[2], rows[0]])
+    let revision = window.revision
+    window.append(Array(rows[4...]))
+    precondition(window.revision != revision && window.messages.elementsEqual(rows.suffix(3)))
+    window.moderate(nick: "alice", timestamp: .greatestFiniteMagnitude)
+    precondition(window.messages.allSatisfy(\.removed))
+    window.resize(1)
+    precondition(window.messages.count == 1 && window.messages.first?.id == rows.last?.id)
   }
 
   private static func testEmoteCombos() {
@@ -49,6 +74,8 @@ enum ChatEncodingTests {
     precondition(pair[0].comboNicks == ["Alice", "Bob"] && pair[0].timestamp == first.timestamp && pair[0].user == first.user)
     precondition(pair[0].accessibilityLabel(title: "Alice", hidden: false) == "2-message Wave combo")
     let triple = combine([first, second, third])[0]
+    let extended = ChatMessage.combiningEmotes([third], after: pair[0]) { word, _ in word == "Wave" }
+    precondition(extended == [triple], "An incoming batch must extend the previous combo")
     precondition(triple.comboNicks == ["Alice", "Bob", "Alice"], "Counts messages, not unique nicknames")
     precondition(triple.accessibilityLabel(title: "Alice", hidden: true) == "Alice: Message deleted")
 

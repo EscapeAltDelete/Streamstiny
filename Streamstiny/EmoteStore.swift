@@ -43,9 +43,9 @@ import OSLog
   }
   func canUse(_ word: String, user: ChatUser?) -> Bool { requirements[word]?.allows(user) == true }
 
-  func combining(_ messages: [ChatMessage]) -> [ChatMessage] {
+  func combining(_ messages: [ChatMessage], after tail: ChatMessage? = nil) -> [ChatMessage] {
     if requirements.isEmpty || UserDefaults.standard.bool(forKey: "disableEmoteCombos") { return messages }
-    return ChatMessage.combiningEmotes(messages) { canUse($0, user: $1) }
+    return ChatMessage.combiningEmotes(messages, after: tail) { canUse($0, user: $1) }
   }
   func load(force: Bool = false, cacheKey: String? = nil) async {
     guard !suspended else { return }

@@ -157,15 +157,17 @@ private final class HLSOptions: KSOptions {
 
   override func wantedVideo(tracks: [MediaPlayerTrack]) -> Int? {
     guard let variant, variant.externalMedia else { return nil }
-    return tracks.enumerated().compactMap { index, track -> (index: Int, pixels: Int64, fps: Float, bitRate: Int64)? in
-      guard let format = track.formatDescription else { return nil }
+    var best: (pixels: Int64, fps: Float, bitRate: Int64)?
+    var selected: Int?
+    for (index, track) in tracks.enumerated() {
+      guard let format = track.formatDescription else { continue }
       let size = CMVideoFormatDescriptionGetDimensions(format)
-      guard variant.isSource || (Int(size.width) <= variant.width && Int(size.height) <= variant.height) else { return nil }
-      return (index, Int64(size.width) * Int64(size.height), track.nominalFrameRate, track.bitRate)
-    }.max {
-      if $0.pixels != $1.pixels { return $0.pixels < $1.pixels }
-      if $0.fps != $1.fps { return $0.fps < $1.fps }
-      return $0.bitRate < $1.bitRate
-    }?.index
+      guard variant.isSource || (Int(size.width) <= variant.width && Int(size.height) <= variant.height) else { continue }
+      let rank = (Int64(size.width) * Int64(size.height), track.nominalFrameRate, track.bitRate)
+      if let best, rank <= best { continue }
+      best = rank
+      selected = index
+    }
+    return selected
   }
 }

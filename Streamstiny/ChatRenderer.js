@@ -527,8 +527,10 @@
   function update(data) {
     stats.updates++;
     if (data.mode && data.mode !== mode) { clear(); mode = data.mode; }
-    content.className = mode;
-    content.setAttribute('role', mode === 'chat' ? 'list' : 'group');
+    if (content.className !== mode) {
+      content.className = mode;
+      content.setAttribute('role', mode === 'chat' ? 'list' : 'group');
+    }
     if (data.stylesheet !== undefined && style.textContent !== data.stylesheet) {
       style.textContent = data.stylesheet; failedResources.clear(); resourceVersions.clear();
       restoreRows();

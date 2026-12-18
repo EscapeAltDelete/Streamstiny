@@ -184,15 +184,32 @@ actor PlaylistSession {
       guard let remote = URL(string: value, relativeTo: base)?.absoluteURL, allowed(remote) else { return value }
       return localPlaylists && remote.pathExtension.lowercased() == "m3u8" ? route(remote, port: port).absoluteString : remote.absoluteString
     }
-    return text.components(separatedBy: .newlines).map { line in
-      if !line.isEmpty, !line.hasPrefix("#") { return address(line) }
-      var result = line
-      for match in Self.uri.matches(in: line, range: NSRange(line.startIndex..., in: line)).reversed() {
-        guard let range = Range(match.range(at: 1), in: line), let target = Range(match.range(at: 1), in: result) else { continue }
-        result.replaceSubrange(target, with: address(String(line[range])))
+    var result = ""
+    result.reserveCapacity(text.utf8.count)
+    var start = text.startIndex
+    while start < text.endIndex {
+      let end = text[start...].firstIndex(where: \.isNewline) ?? text.endIndex
+      let line = text[start..<end]
+      if !line.isEmpty && line.first != "#" {
+        result += address(String(line))
+      } else if line.contains("URI=\"") {
+        let tag = String(line)
+        var cursor = tag.startIndex
+        for match in Self.uri.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
+          guard let range = Range(match.range(at: 1), in: tag) else { continue }
+          result += tag[cursor..<range.lowerBound]
+          result += address(String(tag[range]))
+          cursor = range.upperBound
+        }
+        result += tag[cursor...]
+      } else {
+        result += line
       }
-      return result
-    }.joined(separator: "\n")
+      guard end < text.endIndex else { break }
+      result.append("\n")
+      start = text.index(after: end)
+    }
+    return result
   }
   private func process(_ url: URL) async -> (Int, String) {
     do {

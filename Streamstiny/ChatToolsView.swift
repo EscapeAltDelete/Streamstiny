@@ -136,7 +136,7 @@ struct ChatPinView: View {
       if expanded {
         ChatList(messages: [message], emotes: emotes, fontSize: fontSize, timestamps: true,
           onReply: { chat.requestedReply = $0 }, onWhisper: { chat.openConversation($0) },
-          onIgnore: { chat.ignore($0) }, onStream: onStream, chat: chat, stateRevision: chat.renderingRevision ^ emotes.revision, backgroundColor: .clear)
+          onIgnore: { chat.ignore($0) }, onStream: onStream, chat: chat, stateRevision: chat.renderingRevision() ^ emotes.revision, backgroundColor: .clear)
           .frame(height: 150)
         if chat.account?.moderator == true {
           Button("Unpin", role: .destructive) { Task { _ = await chat.send("/unpin") } }.font(.caption).padding(4)
@@ -159,6 +159,7 @@ struct ChatToolsView: View {
         Section("Messages") {
           TextField("Search chat", text: $chat.filter)
           Toggle("Only messages mentioning me", isOn: $focusMentions)
+            .onChange(of: focusMentions) { chat.settingsChanged() }
           Toggle("Fade messages watching other streams", isOn: $chat.watchingFocus)
           Toggle("Hide messages watching other streams", isOn: $chat.hideUnfocused)
           if chat.hideUnfocused && chat.watchingFocus { Text("Hiding is paused while fade focus is on.").font(.caption).foregroundStyle(.secondary) }

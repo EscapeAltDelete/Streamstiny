@@ -21,7 +21,10 @@ import UIKit
   private(set) var discovering = false
   private(set) var switching = false
   private(set) var settingsError: String?
-  private(set) var resolution = ""
+  private var videoSize = CGSize.zero
+  var resolution: String {
+    videoSize.height > 0 ? "\(Int(videoSize.width)) × \(Int(videoSize.height))" : ""
+  }
   private(set) var bitrate: StreamBitrate?
   private var reportsBitrate = false
   private var informationVisible = false
@@ -97,7 +100,7 @@ import UIKit
       variants = []
       media = nil
       settingsError = nil
-      resolution = ""
+      videoSize = .zero
       buffered = 0
       stall?.cancel()
       stall = nil
@@ -384,7 +387,7 @@ import UIKit
     status = .stopped
     waitingForAds = false
     playbackRate = 0
-    resolution = ""
+    videoSize = .zero
     clearBitrate()
     buffered = 0
     settingsError = nil
@@ -472,7 +475,8 @@ import UIKit
   }
   private func updateTime() {
     guard status.error == nil else { return }
-    waitingForAds = playlistGateway?.waiting ?? false
+    let waiting = playlistGateway?.waiting ?? false
+    if waitingForAds != waiting { waitingForAds = waiting }
     if let hls {
       let engine = hls.engine
       if pipelineFailed {
@@ -480,19 +484,22 @@ import UIKit
         return
       }
       if !loading, retry == nil {
-        status = !wantsPlayback ? .paused : engine.loadState != .playable ? .buffering : engine.isPlaying ? .playing : .paused
+        let next: PlaybackStatus = !wantsPlayback ? .paused : engine.loadState != .playable ? .buffering : engine.isPlaying ? .playing : .paused
+        if status != next { status = next }
       }
       if playing {
         if healthySince == nil { healthySince = Date() }
-        if let healthySince, Date().timeIntervalSince(healthySince) >= 30 { failures = 0 }
-      } else { healthySince = nil }
-      buffered = max(0, engine.playableTime - engine.currentPlaybackTime)
+        if failures > 0, let healthySince, Date().timeIntervalSince(healthySince) >= 30 { failures = 0 }
+      } else if healthySince != nil { healthySince = nil }
+      let available = max(0, engine.playableTime - engine.currentPlaybackTime)
+      if buffered != available { buffered = available }
       if catchingUp, wantsPlayback {
         hls.setRate(buffered > (engine.playbackRate > 1 ? 0.5 : 1) ? 2 : 1)
       }
-      playbackRate = playing ? engine.playbackRate : 0
+      let rate = playing ? engine.playbackRate : 0
+      if playbackRate != rate { playbackRate = rate }
       let size = engine.naturalSize
-      resolution = size.height > 0 ? "\(Int(size.width)) × \(Int(size.height))" : ""
+      if videoSize != size { videoSize = size }
       if informationVisible, reportsBitrate, !loading, !switching, engine.isReadyToPlay,
         ProcessInfo.processInfo.systemUptime >= nextBitrateCheck {
         nextBitrateCheck = ProcessInfo.processInfo.systemUptime + 1
@@ -508,7 +515,7 @@ import UIKit
     } else { return }
     if buffering && wantsPlayback && !loading && !catchingUp && !waitingForAds && hls?.error == nil {
       scheduleRecovery()
-    } else {
+    } else if stall != nil {
       stall?.cancel()
       stall = nil
     }

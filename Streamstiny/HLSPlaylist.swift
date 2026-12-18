@@ -49,7 +49,7 @@ enum HLSPlaylist {
       })
     var pending: [String: String]?
     var result: [HLSVariant] = []
-    var seen: Set<String> = []
+    var indices: [String: Int] = [:]
     for line in lines {
       if line.hasPrefix("#EXT-X-STREAM-INF:") {
         pending = attributes(line)
@@ -77,7 +77,13 @@ enum HLSPlaylist {
         bandwidth: bandwidth,
         frameRate: frameRate, externalMedia: external, codecs: fields["CODECS"] ?? "",
         averageBandwidth: average.flatMap { $0.isFinite && $0 > 0 && $0 <= 1_000_000_000 ? $0 : nil })
-      if seen.insert(variant.id).inserted { result.append(variant) }
+      let id = variant.id
+      if let index = indices[id] {
+        if bandwidth > result[index].bandwidth { result[index] = variant }
+      } else {
+        indices[id] = result.count
+        result.append(variant)
+      }
     }
     return result.sorted {
       if $0.isSource != $1.isSource { return $0.isSource }
