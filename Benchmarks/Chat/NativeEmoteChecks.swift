@@ -100,6 +100,44 @@ import ImageIO
     }
     XCTAssertTrue(coordinator.actions(["id": removed.id]).isEmpty, "Pruning releases the canonical message state")
   }
+  func testLinkersAndSpotlightAttribution() async throws {
+    let chat = ChatStore()
+    let url = "https://linkers.ooo/streaming/channels/ozma"
+    let source = try StreamSource.parse("#linkers/ozma")
+    _ = try await chat.command("/embed \(url)", emoteCatalog: [:])
+    XCTAssertEqual(chat.requestedSource, source)
+    let message = ChatMessage(payload: ["nick": "Alice", "data": url])
+    let key = message.spotlightIdentity
+    chat.benchmarkConsume(try ChatProtocol.decode(#"SPOTLIGHTS [{"key":"\#(key)","spotlightedBy":"Moderator"}]"#))
+    var watched: StreamSource?
+    let coordinator = ChatList(messages: [message], emotes: EmoteStore(), fontSize: 16, timestamps: false,
+      onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { watched = $0 }, chat: chat).makeCoordinator()
+    let web = coordinator.makeWebView()
+    defer { coordinator.stop(); web.removeFromSuperview() }
+    let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
+    window.addSubview(web)
+    web.frame = window.bounds
+    try await waitForRenderer(web)
+    let action = try XCTUnwrap(coordinator.actions(["id": message.id]).first { $0.title == "Watch in Streamstiny" } as? UIAction)
+    UIButton(type: .system, primaryAction: action).sendActions(for: .primaryActionTriggered)
+    XCTAssertEqual(watched, source)
+
+    func check(_ expected: [String]) async throws {
+      let labels: [String] = try await javascript(web, "return [...document.querySelectorAll('.spotlight-attribution')].map(e => e.textContent);")
+      XCTAssertEqual(labels, expected)
+    }
+    try await check(["spotlighted by Moderator"])
+    chat.benchmarkConsume(try ChatProtocol.decode(#"SPOTLIGHT {"key":"\#(key)","spotlightedBy":"<Mod>"}"#))
+    coordinator.refresh()
+    try await check(["spotlighted by <Mod>"])
+    chat.benchmarkConsume(try ChatProtocol.decode(#"UNSPOTLIGHT {"key":"\#(key)"}"#))
+    coordinator.refresh()
+    try await check([])
+    chat.benchmarkConsume(try ChatProtocol.decode(#"SPOTLIGHTS [{"key":"\#(key)"}]"#))
+    coordinator.refresh()
+    try await check([])
+    XCTAssertNotNil(chat.spotlights[key])
+  }
   func testLiveMessageWindow() async throws {
     let chat = ChatStore()
     let emotes = EmoteStore()

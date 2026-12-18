@@ -20,6 +20,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   var userID: Int? { user.userID }
   let eventExpiry: Date?
   let spotlightKey: String?
+  let spotlightedBy: String?
   var comboNicks: [String] = []
   var removed = false
 
@@ -80,6 +81,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     self.kind = kind
     self.recipient = recipient
     spotlightKey = payload["key"] as? String
+    spotlightedBy = payload["spotlightedBy"] as? String
     if let expiry = payload["expirationTimestamp"] as? Double, expiry.isFinite {
       eventExpiry = Date(timeIntervalSince1970: expiry / 1000)
     } else { eventExpiry = nil }

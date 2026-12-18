@@ -54,7 +54,7 @@ struct ChatList: UIViewRepresentable {
       let tag: String?
       let tagColor: String?
       let highlighted: Bool
-      let spotlight: Bool
+      let spotlightedBy: String?
       let faded: Bool
       let revealed: Bool
       let options: String
@@ -123,7 +123,9 @@ struct ChatList: UIViewRepresentable {
         let user = parent.chat?.users[message.nick.lowercased()] ?? message.user
         let highlighted = parent.chat?.isHighlighted(message, rules: rules) ?? rules.highlighted(message.text)
         let input = Input(message: message, user: user, tag: parent.chat?.tags[user.id], tagColor: parent.chat?.tagColors[user.id],
-          highlighted: highlighted, spotlight: parent.chat.map { !$0.spotlights.isEmpty && $0.spotlights[message.spotlightIdentity] != nil } ?? false,
+          highlighted: highlighted, spotlightedBy: parent.chat.flatMap {
+            $0.spotlights.isEmpty ? nil : $0.spotlights[message.spotlightKey ?? message.spotlightIdentity]
+          },
           faded: parent.watchingFocus && message.kind == "MSG" && !message.whisper && !highlighted && parent.chat?.isWatchingSame(message) != true,
           revealed: isRevealed, options: options)
         if inputs[message.id] != input {
@@ -201,6 +203,11 @@ struct ChatList: UIViewRepresentable {
       var html = ""
       html += "<time class=\"time\" data-unixtimestamp=\"" + String(format: "%.0f", message.timestamp) + "\"" + (parent.timestamps ? "" : " hidden") + ">"
         + ChatHTML.escape(formatter.string(from: Date(timeIntervalSince1970: message.timestamp / 1000))) + "</time> "
+      var attribution = ""
+      if let name = input.spotlightedBy, !name.isEmpty {
+        attribution = "spotlighted by \(name)"
+        html += "<span class=\"time spotlight-attribution\">" + ChatHTML.escape(attribution) + "</span> "
+      }
       html += "<span class=\"byline\">"
       let badges = user.features.compactMap { name in emotes.flairs.first { $0.name == name } }
       html += "<span class=\"features\">" + badges.map(ChatHTML.flair).joined() + "</span> "
@@ -226,9 +233,10 @@ struct ChatList: UIViewRepresentable {
       let classes = "msg-chat " + (combo > 1 ? "msg-emote" : "msg-user") + (combo <= 1 && actionBody != nil ? " action msg-me" : "") + (message.whisper ? " msg-whisper" : "") + (message.removed ? " removed" : "") + (body.hasPrefix(">") ? " green" : "") + " " + user.features.map(ChatHTML.escape).joined(separator: " ")
       let background = message.kind == "PIN" ? "transparent"
         : UserDefaults.standard.bool(forKey: "highlightChatTags") && tagColor != nil ? "color-mix(in srgb," + tagColor! + " 12%,transparent)"
-        : input.highlighted ? "rgba(255,204,0,.12)" : input.spotlight ? "rgba(255,149,0,.15)" : message.heading != nil ? "rgba(128,128,128,.1)" : ""
+        : input.highlighted ? "rgba(255,204,0,.12)" : input.spotlightedBy != nil ? "rgba(255,149,0,.15)" : message.heading != nil ? "rgba(128,128,128,.1)" : ""
+      let label = message.accessibilityLabel(title: title, hidden: hidden)
       return ["id": message.id, "html": html, "classes": classes, "username": user.id, "faded": input.faded,
-        "background": background, "combo": combo, "comboGroup": "x\(group)", "accessibility": message.accessibilityLabel(title: title, hidden: hidden)]
+        "background": background, "combo": combo, "comboGroup": "x\(group)", "accessibility": attribution.isEmpty ? label : "\(label), \(attribution)"]
     }
     override func handle(_ request: [String: Any]) {
       if request["action"] as? String == "resync" {

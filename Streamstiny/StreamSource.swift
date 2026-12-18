@@ -129,7 +129,9 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
           chosen = .linkers
           if path == ["streaming"] {
             key = query.first(where: { $0.name == "channel" })?.value ?? ""
-          } else if path.count == 4, Array(path.prefix(3)) == ["streaming", "embed", "player"] {
+          } else if path.count == 3, path.starts(with: ["streaming", "channels"]) {
+            key = path[2]
+          } else if path.count == 4, path.starts(with: ["streaming", "embed"]), ["player", "channels"].contains(path[2]) {
             key = path[3]
           } else { throw SourceError.invalid }
         case "rumble.com", "www.rumble.com":

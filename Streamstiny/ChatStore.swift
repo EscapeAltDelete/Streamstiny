@@ -43,7 +43,8 @@ import Observation
   func settingsChanged() { settingsRevision += 1 }
   private var replayingHistory = false
   private(set) var paidEvents: [ChatMessage] = []
-  private(set) var spotlights: [String: ChatMessage] = [:]
+  // An empty name keeps older spotlights active without an attribution.
+  private(set) var spotlights: [String: String] = [:]
   private var eventExpiry: Task<Void, Never>?
   var highlighted: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "highlightedUsers") ?? [])
   private var userRevision = 0
@@ -66,7 +67,7 @@ import Observation
     hasher.combine(ignored); hasher.combine(filter); hasher.combine(activeRecipient)
     hasher.combine(settingsRevision)
     if live { hasher.combine(buffer.revision) }
-    hasher.combine(spotlights.keys.sorted())
+    hasher.combine(spotlights)
     return hasher.finalize()
   }
   private var pendingWhispers: [(nick: String, text: String)] = []
@@ -544,7 +545,7 @@ import Observation
           if !paidEvents.contains(where: { $0.id == message.id }), message.eventExpiry.map({ $0 > Date() }) == true {
             paidEvents.append(message); paidEvents = Array(paidEvents.suffix(50)); scheduleEvents()
           }
-          if let key = message.spotlightKey { spotlights[key] = message }
+          if let key = message.spotlightKey { spotlights[key] = message.spotlightedBy ?? "" }
         }
       }
     case .history(let history):
@@ -553,7 +554,10 @@ import Observation
       for event in history { consume(event) }
       replayingHistory = previous
     case .paidEvents(let events): paidEvents = Array(events.filter { $0.eventExpiry.map { $0 > Date() } == true }.suffix(50)); scheduleEvents()
-    case .spotlights(let events): spotlights = Dictionary(events.compactMap { event in event.spotlightKey.map { ($0, event) } }, uniquingKeysWith: { _, new in new })
+    case .spotlights(let events):
+      spotlights = Dictionary(events.compactMap { event in
+        event.spotlightKey.map { ($0, event.spotlightedBy ?? "") }
+      }, uniquingKeysWith: { _, new in new })
     case .unspotlight(let key): spotlights.removeValue(forKey: key)
     case .removeEvent(let id): paidEvents.removeAll { $0.id == id }; scheduleEvents()
     case .error(let failure):

@@ -37,7 +37,9 @@ for path in names:
     if include_player and path.name == "PlayerView.swift":
         text = text.replace("        let value = StreamBitrate(Int64(engine.dynamicInfo?.videoBitrate ?? 0))", "        ChatBenchmarkMetrics.bitrateSamples += 1\n        let value = StreamBitrate(Int64(engine.dynamicInfo?.videoBitrate ?? 0))")
     (source / path.name).write_text(text)
-# Drive directory fixtures through the canonical consumer without a real socket.
+# Drive fixtures through the canonical consumers without a real socket.
+with (source / "ChatStore.swift").open("a") as output:
+    output.write('\n@MainActor extension ChatStore { func benchmarkConsume(_ event: ChatEvent) { consume(event) } }\n')
 with (source / "StreamDirectory.swift").open("a") as output:
     output.write('\n@MainActor extension StreamLibrary { func benchmarkConsume(_ event: DirectoryEvent) { connected = true; consume(event) } }\n')
 host = Path("Benchmarks/Chat/Host.swift").read_text()

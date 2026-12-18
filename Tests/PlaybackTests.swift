@@ -10,6 +10,9 @@ import Foundation
       ("https://angelthump.com/channel", .angelthump, "channel"),
       ("https://www.destiny.gg/bigscreen#linkers/ozma", .linkers, "ozma"),
       ("#linkers/ozma", .linkers, "ozma"),
+      ("https://linkers.ooo/streaming/channels/ozma", .linkers, "ozma"),
+      ("https://www.linkers.ooo/streaming/channels/ozma/?autoplay=1", .linkers, "ozma"),
+      ("https://linkers.ooo/streaming/embed/channels/ozma", .linkers, "ozma"),
       ("https://linkers.ooo/streaming?channel=ozma", .linkers, "ozma"),
       ("https://linkers.ooo/streaming/embed/player/ozma?autoplay=1", .linkers, "ozma"),
       ("https://www.youtube.com/@channel/live", .youtube, "@channel"),
@@ -29,6 +32,8 @@ import Foundation
     let roundTrip = try StreamSource.parse(linkers.pageURL!.absoluteString)
     precondition(roundTrip == linkers)
     for invalid in ["https://linkers.ooo/", "https://linkers.ooo/streaming",
+      "https://linkers.ooo/streaming/channels/", "https://linkers.ooo/streaming/channels/ozma/extra",
+      "https://linkers.ooo.evil.example/streaming/channels/ozma",
       "https://linkers.ooo/streaming/embed/player/ozma/extra", "https://linkers.ooo/streaming?channel=../ozma",
       "https://linkers.ooo.evil.example/streaming?channel=ozma"] {
       do { _ = try StreamSource.parse(invalid); preconditionFailure("Invalid Linkers channel") }
