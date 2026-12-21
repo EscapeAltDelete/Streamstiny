@@ -10,6 +10,7 @@ struct ChatUser: Identifiable, Equatable, Sendable {
   let age: String?
   let gender: String?
   let watching: StreamSource?
+  let watchingDisplayName: String?
   let patreonMember: Bool
   let tier: Int
   var id: String { nick.lowercased() }
@@ -29,9 +30,15 @@ struct ChatUser: Identifiable, Equatable, Sendable {
     age = payload["age"] as? String
     gender = payload["gender"] as? String
     if let embed = payload["watching"] as? [String: Any], let platform = embed["platform"] as? String,
-      let provider = StreamSource.Provider.platform(platform), let key = embed["id"] as? String {
-      watching = try? StreamSource.parse(key, provider: provider)
-    } else { watching = nil }
+      let provider = StreamSource.Provider.platform(platform), let key = embed["id"] as? String,
+      let source = try? StreamSource.parse(key, provider: provider) {
+      watching = source
+      let name = (embed["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      watchingDisplayName = name?.isEmpty == false ? name : nil
+    } else {
+      watching = nil
+      watchingDisplayName = nil
+    }
   }
 }
 

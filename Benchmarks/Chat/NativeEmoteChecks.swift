@@ -102,7 +102,7 @@ import ImageIO
   }
   func testLinkersAndSpotlightAttribution() async throws {
     let chat = ChatStore()
-    let url = "https://linkers.ooo/streaming/channels/ozma"
+    let url = "https://linkers.ooo/user/ozma"
     let source = try StreamSource.parse("#linkers/ozma")
     _ = try await chat.command("/embed \(url)", emoteCatalog: [:])
     XCTAssertEqual(chat.requestedSource, source)

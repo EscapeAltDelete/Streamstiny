@@ -105,7 +105,10 @@ struct ChatUserProfileView: View {
           if let age = user.age { LabeledContent("Age", value: age) }
           if let gender = user.gender { LabeledContent("Gender", value: gender) }
           if let watching = user.watching {
-            Button("Watching: " + watching.title) { chat.requestedSource = watching; dismiss() }
+            let title = user.watchingDisplayName.map { "\(watching.provider.rawValue) · \($0)" } ?? watching.title
+            Button { chat.requestedSource = watching; dismiss() } label: {
+              Text(verbatim: "Watching: " + title)
+            }
           }
           ChatAssetView(emotes: emotes, mode: "badges", account: user,
             onHeight: { value in if abs(badgeHeight - value) > 1 { badgeHeight = value } },

@@ -10,6 +10,21 @@ enum ChatUserRosterTests {
   }
 
   @MainActor static func run() async throws {
+    let stream = StreamSource(provider: .youtube, key: "jG6DCSZQydU")
+    var watching: [String: Any] = ["platform": "youtube", "id": stream.key]
+    let markup = "<img src=x> & **co**"
+    let names: [(Any?, String?)] = [
+      (nil, nil), (NSNull(), nil), ("  ", nil), (42, nil), ("Destiny", "Destiny"), (markup, markup),
+    ]
+    for (name, expected) in names {
+      watching["displayName"] = name
+      let viewer = ChatUser(["nick": "Viewer", "watching": watching])
+      precondition(viewer.watching == stream && stream.matches(viewer.watching))
+      precondition(viewer.watchingDisplayName == expected)
+    }
+    let invalid = ChatUser(["watching": ["platform": "youtube", "displayName": "Destiny"]])
+    precondition(invalid.watching == nil && invalid.watchingDisplayName == nil)
+
     let host = ChatUser(["nick": "zMod", "roles": ["ADMIN"], "subscription": ["tier": 5]])
     let sub = ChatUser(["nick": "TheViewer", "subscription": ["tier": 3]])
     let unicode = ChatUser(["nick": "Änn"])

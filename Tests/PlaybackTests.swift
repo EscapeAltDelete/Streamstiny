@@ -10,6 +10,8 @@ import Foundation
       ("https://angelthump.com/channel", .angelthump, "channel"),
       ("https://www.destiny.gg/bigscreen#linkers/ozma", .linkers, "ozma"),
       ("#linkers/ozma", .linkers, "ozma"),
+      ("https://linkers.ooo/user/ozma", .linkers, "ozma"),
+      ("https://www.linkers.ooo/user/Ozma_42/?ref=chat", .linkers, "Ozma_42"),
       ("https://linkers.ooo/streaming/channels/ozma", .linkers, "ozma"),
       ("https://www.linkers.ooo/streaming/channels/ozma/?autoplay=1", .linkers, "ozma"),
       ("https://linkers.ooo/streaming/embed/channels/ozma", .linkers, "ozma"),
@@ -29,9 +31,12 @@ import Foundation
     }
     let linkers = try StreamSource.parse("ozma", provider: .linkers)
     precondition(linkers.id == "linkers:ozma" && linkers.matches(StreamSource(provider: .linkers, key: "Ozma")))
+    precondition(linkers.pageURL?.absoluteString == "https://linkers.ooo/user/ozma")
     let roundTrip = try StreamSource.parse(linkers.pageURL!.absoluteString)
     precondition(roundTrip == linkers)
     for invalid in ["https://linkers.ooo/", "https://linkers.ooo/streaming",
+      "https://linkers.ooo/user/", "https://linkers.ooo/user/ozma/extra", "https://linkers.ooo/user/a.b",
+      "https://linkers.ooo.evil.example/user/ozma", "http://linkers.ooo/user/ozma", "https://name@linkers.ooo/user/ozma",
       "https://linkers.ooo/streaming/channels/", "https://linkers.ooo/streaming/channels/ozma/extra",
       "https://linkers.ooo.evil.example/streaming/channels/ozma",
       "https://linkers.ooo/streaming/embed/player/ozma/extra", "https://linkers.ooo/streaming?channel=../ozma",

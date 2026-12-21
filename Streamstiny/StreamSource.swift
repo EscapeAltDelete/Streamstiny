@@ -64,10 +64,7 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
     case .kick: return URL(string: "https://kick.com/\(key)")
     case .rumble: return URL(string: "https://rumble.com/embed/\(key)/")
     case .angelthump: return URL(string: "https://angelthump.com/\(key)")
-    case .linkers:
-      var url = URLComponents(string: "https://linkers.ooo/streaming")!
-      url.queryItems = [URLQueryItem(name: "channel", value: key)]
-      return url.url
+    case .linkers: return URL(string: "https://linkers.ooo/user/\(key)")
     case .vimeo: return URL(string: "https://vimeo.com/\(key)")
     case .facebook: return URL(string: "https://www.facebook.com/\(key)")
     case .direct: return URL(string: key)
@@ -127,7 +124,9 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
           key = query.first(where: { $0.name == "channel" })?.value ?? path.first ?? ""
         case "linkers.ooo", "www.linkers.ooo":
           chosen = .linkers
-          if path == ["streaming"] {
+          if path.count == 2, path[0] == "user" {
+            key = path[1]
+          } else if path == ["streaming"] {
             key = query.first(where: { $0.name == "channel" })?.value ?? ""
           } else if path.count == 3, path.starts(with: ["streaming", "channels"]) {
             key = path[2]
