@@ -223,7 +223,7 @@ import UIKit
         selectPreferredQuality()
       } catch {
         guard generation == version, !Task.isCancelled else { return }
-        settingsError = "Couldn’t load resolutions. Retry in playback settings."
+        settingsError = "Couldn’t load resolutions."
       }
       discovering = false
     }
@@ -706,9 +706,7 @@ struct PlayerView: View {
   }
 
   var body: some View {
-    @Bindable var controls = controls
     videoContent
-    .sheet(isPresented: $controls.settingsPresented) { PlaybackSettings(playback: playback) }
     .task(id: source.id + (blocked ?? "")) {
       configurePlayback()
       if blocked == nil { await playback.load(source) } else { playback.stop() }
@@ -768,7 +766,8 @@ struct PlayerView: View {
   }
 
   private var playerControls: some View {
-    ZStack {
+    @Bindable var controls = controls
+    return ZStack {
       Color.black.opacity(0.2).allowsHitTesting(false)
       HStack {
         StreamMenu(library: library, controls: controls, addStream: addStream)
@@ -779,7 +778,11 @@ struct PlayerView: View {
           controls.settingsPresented = true
         } label: {
           Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
-        }.accessibilityLabel("Playback settings")
+        }.accessibilityLabel("Stream quality")
+          .popover(isPresented: $controls.settingsPresented) {
+            PlaybackSettings(playback: playback)
+              .presentationCompactAdaptation(.popover)
+          }
       }.padding(8).frame(maxHeight: .infinity, alignment: .top)
       if blocked == nil, playback.error == nil {
         Button {
@@ -829,58 +832,64 @@ struct StreamStatistics: View {
 struct PlaybackSettings: View {
   let playback: NativePlayback
   @Environment(\.dismiss) private var dismiss
-  private enum Page: Hashable { case playback, quality, server }
+
+  private var menuHeight: CGFloat {
+    let rows = max(1, playback.variants.count) + (playback.supportsEdges ? 1 : 0)
+    return min(408, 200 + CGFloat(rows) * 44)
+  }
 
   var body: some View {
-    NavigationStack {
-      List {
-        NavigationLink(value: Page.playback) { Label("Playback", systemImage: "play.circle") }
-        NavigationLink(value: Page.quality) { Label("Quality", systemImage: "sparkles.tv") }
-        if playback.supportsEdges {
-          NavigationLink(value: Page.server) { Label("AngelThump server", systemImage: "network") }
+    VStack(spacing: 0) {
+      Text("Quality").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12).accessibilityAddTraits(.isHeader)
+      Divider()
+      ScrollView {
+        VStack(spacing: 0) {
+          qualityRow("Automatic", id: nil)
+          ForEach(playback.variants) { variant in
+            qualityRow(variant.label + (variant.externalMedia ? " · limit" : ""), id: variant.id)
+          }
+          if playback.discovering { ProgressView("Loading qualities…") }
+          else if playback.variants.isEmpty { Text("No selectable qualities").foregroundStyle(.secondary) }
+          if playback.switching { ProgressView("Applying resolution…") }
+          if let message = playback.settingsError {
+            Text(message).foregroundStyle(.secondary)
+            Button("Retry qualities") { playback.retryChoices() }.frame(minHeight: 44)
+          }
+          if playback.supportsEdges {
+            PlaybackServerSettings(playback: playback)
+          }
+          Divider()
+          VStack(spacing: 4) { PlaybackQualityInfo(playback: playback) }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.vertical, 10)
         }
-        Button { playback.reload() } label: { Label("Reload stream", systemImage: "arrow.clockwise") }
       }
-      .listStyle(.insetGrouped)
-      .navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-      .navigationDestination(for: Page.self) { page in
-        switch page {
-        case .playback: PlaybackPreferencesView()
-        case .quality: PlaybackQualitySettings(playback: playback)
-        case .server: PlaybackServerSettings(playback: playback)
-        }
+      .scrollBounceBehavior(.basedOnSize)
+      Divider()
+      Button {
+        dismiss()
+        playback.reload()
+      } label: {
+        Label("Reload Stream", systemImage: "arrow.clockwise")
+          .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+          .contentShape(Rectangle())
       }
     }
-    .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-  }
-}
-
-private struct PlaybackQualitySettings: View {
-  let playback: NativePlayback
-
-  var body: some View {
-    List {
-      qualityRow("Automatic", id: nil)
-      ForEach(playback.variants) { variant in
-        qualityRow(variant.label + (variant.externalMedia ? " · limit" : ""), id: variant.id)
-      }
-      Section { PlaybackQualityInfo(playback: playback) }
-      if playback.discovering { ProgressView("Loading qualities…") }
-      else if playback.variants.isEmpty { Text("No selectable qualities").foregroundStyle(.secondary) }
-      if playback.switching { ProgressView("Applying resolution…") }
-      if let message = playback.settingsError {
-        Section {
-          Text(message).foregroundStyle(.secondary)
-          Button("Retry qualities") { playback.retryChoices() }
-        }
-      }
-    }.navigationTitle("Quality").navigationBarTitleDisplayMode(.inline)
+    .padding(.horizontal, 16)
+    .frame(width: 264)
+    .frame(idealHeight: menuHeight)
+    .buttonStyle(.plain)
+    .foregroundStyle(.primary)
+    .tint(.primary)
   }
 
   private func qualityRow(_ title: String, id: String?) -> some View {
-    Button { playback.chooseQuality(id) } label: {
+    Button {
+      playback.chooseQuality(id)
+      dismiss()
+    } label: {
       PlaybackSettingsRow(title: title, selected: playback.qualityID == id)
+        .frame(minHeight: 44).contentShape(Rectangle())
     }.disabled(playback.switching || playback.loading)
   }
 }
@@ -899,7 +908,7 @@ private struct PlaybackQualityInfo: View {
 private struct PlaybackServerSettings: View {
   let playback: NativePlayback
   var body: some View {
-    List {
+    Menu {
       Button { playback.chooseEdge(nil) } label: {
         PlaybackSettingsRow(title: "Provider default", selected: playback.edge == nil)
       }
@@ -908,7 +917,10 @@ private struct PlaybackServerSettings: View {
           PlaybackSettingsRow(title: edge.name, selected: playback.edge == edge)
         }
       }
-    }.disabled(playback.switching || playback.loading).navigationTitle("AngelThump server").navigationBarTitleDisplayMode(.inline)
+    } label: {
+      Label("AngelThump server", systemImage: "network")
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }.disabled(playback.switching || playback.loading)
   }
 }
 
