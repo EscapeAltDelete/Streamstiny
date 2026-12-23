@@ -63,7 +63,7 @@ class CompactPackagesTests(unittest.TestCase):
         git(self.repository, "fsck", "--full")
         self.assertIn("?" + unused, git(self.repository, "rev-list", "--objects", "--missing=print", "HEAD"))
         alternates = self.checkout / ".git/objects/info/alternates"
-        self.assertEqual(alternates.read_text().strip(), str(self.repository / "objects"))
+        self.assertEqual(alternates.read_bytes(), (str(self.repository / "objects") + "\n").encode())
         before = binary.stat().st_mtime_ns
         compact(self.cache)
         self.assertEqual(binary.stat().st_mtime_ns, before)

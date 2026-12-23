@@ -84,6 +84,8 @@ for path in production.glob("Chat*.js"):
     (source / path.name).write_text(text)
 shutil.copy("Benchmarks/Chat/ChatBenchmarkTests.swift", root)
 shutil.copy("Benchmarks/Chat/NativeEmoteChecks.swift", root)
+if not include_player:
+    (root / "PlayerAcceptanceTests.swift").unlink(missing_ok=True)
 (root / "project.yml").write_text("""name: ChatBenchmark
 options:
   deploymentTarget:

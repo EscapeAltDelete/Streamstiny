@@ -126,7 +126,6 @@ jobs:
           key: swiftpackages-ios-arm64-v2-${{ env.BUILD_CACHE_VERSION }}-${{ hashFiles('dependencies.yml', 'scripts/patch_playback.py') }}-${{ hashFiles('scripts/compact_packages.py') }}
           restore-keys: |
             swiftpackages-ios-arm64-v2-${{ env.BUILD_CACHE_VERSION }}-${{ hashFiles('dependencies.yml', 'scripts/patch_playback.py') }}-
-            swiftpackages-${{ env.BUILD_CACHE_VERSION }}-${{ hashFiles('dependencies.yml', 'scripts/patch_playback.py') }}
       - name: Restore compiled release products
         id: release
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

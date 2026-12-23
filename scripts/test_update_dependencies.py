@@ -103,7 +103,7 @@ class DependencyUpdateTests(unittest.TestCase):
             updates.main()
         self.assertIn("changed=false", output.read_text())
         self.assertEqual(updated, (root / "dependencies.yml").read_bytes())
-        self.assertEqual(updates.pins(updated.decode())["FFmpegKit"], "6.1.4")
+        self.assertEqual(updates.pins((root / "dependencies.yml").read_text())["FFmpegKit"], "6.1.4")
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ def compact(root, identity="ffmpegkit"):
             subprocess.run(["git", "clone", "--upload-pack=git -c uploadpack.allowFilter=true upload-pack", "--quiet", "--no-checkout", "--filter=blob:none", "--depth=1", repository.as_uri(), str(replacement)], check=True)
             object_store = replacement / ".git/objects/info/alternates"
             object_store.parent.mkdir(parents=True, exist_ok=True)
-            object_store.write_text(str(repository / "objects") + "\n")
+            object_store.write_bytes((str(repository / "objects") + "\n").encode())
             subprocess.run(["git", "-C", str(replacement), "sparse-checkout", "set", "--no-cone", "--stdin"], input=sparse, text=True, check=True)
             git(replacement, "reset", "--hard", revision)
             git(replacement, "fsck", "--connectivity-only")
