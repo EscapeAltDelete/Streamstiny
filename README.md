@@ -1,3 +1,1 @@
-# Streamstiny
-
-A native Destiny.gg chat and video application for iOS 17 and later.
+An unoffcial Destiny.gg application for iOS 17 and later.
