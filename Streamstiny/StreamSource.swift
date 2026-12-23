@@ -126,8 +126,6 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
           chosen = .linkers
           if path.count == 2, path[0] == "user" {
             key = path[1]
-          } else if path == ["streaming"] {
-            key = query.first(where: { $0.name == "channel" })?.value ?? ""
           } else if path.count == 3, path.starts(with: ["streaming", "channels"]) {
             key = path[2]
           } else if path.count == 4, path.starts(with: ["streaming", "embed"]), ["player", "channels"].contains(path[2]) {

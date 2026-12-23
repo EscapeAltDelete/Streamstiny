@@ -2,29 +2,31 @@ import Foundation
 
 enum LowLatencyTests {
   static func run() {
-    let keys = ["twitchLowLatency", "kickLowLatency", "youtubeLowLatency", "angelthumpLowLatency", "linkersLowLatency"]
+    let key = HLSLowLatency.preferenceKey
+    let legacy = ["twitchLowLatency", "kickLowLatency", "youtubeLowLatency", "angelthumpLowLatency", "linkersLowLatency"]
+    let keys = legacy + [key]
     let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
     defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
-    UserDefaults.standard.set(false, forKey: "youtubeLowLatency")
-    for enabled in [false, true] {
-      UserDefaults.standard.set(enabled, forKey: "kickLowLatency")
-      UserDefaults.standard.set(!enabled, forKey: "twitchLowLatency")
-      precondition(HLSLowLatency.enabled(for: .kick) == enabled)
-      precondition(HLSLowLatency.enabled(for: .twitch) == !enabled)
-      precondition(!HLSLowLatency.enabled(for: .youtube))
+    let defaults = UserDefaults.standard
+    for name in keys { defaults.removeObject(forKey: name) }
+    HLSLowLatency.migratePreference()
+    precondition(!defaults.bool(forKey: key))
+    for name in legacy {
+      defaults.removeObject(forKey: key)
+      defaults.set(true, forKey: name)
+      HLSLowLatency.migratePreference()
+      precondition(defaults.bool(forKey: key))
+      defaults.set(false, forKey: key)
+      HLSLowLatency.migratePreference()
+      precondition(!defaults.bool(forKey: key), "An explicit choice must survive relaunch")
+      defaults.removeObject(forKey: name)
     }
-    UserDefaults.standard.set(true, forKey: "youtubeLowLatency")
-    precondition(HLSLowLatency.enabled(for: .youtube) && HLSLowLatency.enabled(for: .kick))
-    precondition(!HLSLowLatency.enabled(for: .twitch) && !HLSLowLatency.enabled(for: .direct))
+    let supported: [StreamSource.Provider] = [.twitch, .kick, .youtube, .angelthump, .linkers]
     for enabled in [false, true] {
-      UserDefaults.standard.set(enabled, forKey: "angelthumpLowLatency")
-      precondition(HLSLowLatency.enabled(for: .angelthump) == enabled)
-    }
-    UserDefaults.standard.set(false, forKey: "angelthumpLowLatency")
-    for enabled in [false, true] {
-      UserDefaults.standard.set(enabled, forKey: "linkersLowLatency")
-      precondition(HLSLowLatency.enabled(for: .linkers) == enabled)
-      precondition(!HLSLowLatency.enabled(for: .angelthump) && !HLSLowLatency.enabled(for: .direct))
+      defaults.set(enabled, forKey: key)
+      for provider in StreamSource.Provider.allCases {
+        precondition(HLSLowLatency.enabled(for: provider) == (enabled && supported.contains(provider)))
+      }
     }
     let complete = """
       #EXTM3U

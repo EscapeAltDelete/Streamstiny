@@ -228,7 +228,7 @@ import AVFoundation
     // This manually hosted controller has no SwiftUI Scene ancestor.
     func player(obscured: Bool = false, phase: ScenePhase = .active) -> some View {
       PlayerView(source: source, chatGesturesEnabled: false, playback: playback, controls: controls,
-        library: library, statisticsObscured: obscured, addStream: {}, toggleChat: {})
+        library: library, gesturesBlocked: obscured, addStream: {}, toggleChat: {})
         .environment(\.scenePhase, phase)
     }
     let host = UIHostingController(rootView: player())
@@ -291,8 +291,8 @@ import AVFoundation
     try await Task.sleep(for: .milliseconds(300))
     let coveredSamples = ChatBenchmarkMetrics.bitrateSamples
     try await Task.sleep(for: .seconds(2))
-    XCTAssertEqual(ChatBenchmarkMetrics.bitrateSamples, coveredSamples, "Application sheets suspend the statistics reader")
-    XCTAssertNil(playback.bitrate)
+    XCTAssertGreaterThan(ChatBenchmarkMetrics.bitrateSamples, coveredSamples)
+    XCTAssertNotNil(playback.bitrate)
     XCTAssertTrue(playback.hls === engine)
     host.rootView = player()
     for _ in 0..<100 {
@@ -318,9 +318,23 @@ import AVFoundation
     try await Task.sleep(for: .milliseconds(300))
     let samples = ChatBenchmarkMetrics.bitrateSamples
     try await Task.sleep(for: .seconds(2))
-    XCTAssertEqual(ChatBenchmarkMetrics.bitrateSamples, samples, "Obscured statistics do no metric work")
+    XCTAssertGreaterThan(ChatBenchmarkMetrics.bitrateSamples, samples, "Stream menu keeps statistics live")
+    XCTAssertNotNil(playback.bitrate)
+    controls.menuPresented = false
+    try await Task.sleep(for: .milliseconds(500))
+    controls.settingsPresented = true
+    let qualitySamples = ChatBenchmarkMetrics.bitrateSamples
+    try await Task.sleep(for: .seconds(2))
+    XCTAssertGreaterThan(ChatBenchmarkMetrics.bitrateSamples, qualitySamples, "Quality menu keeps statistics live")
+    XCTAssertNotNil(playback.bitrate)
+    controls.settingsPresented = false
+    try await Task.sleep(for: .seconds(4))
+    XCTAssertFalse(controls.visible)
     XCTAssertNil(playback.bitrate)
-    controls.menuPresented = false; controls.show(); controls.cancel()
+    let idleSamples = ChatBenchmarkMetrics.bitrateSamples
+    try await Task.sleep(for: .seconds(2))
+    XCTAssertEqual(ChatBenchmarkMetrics.bitrateSamples, idleSamples, "Idle controls stop sampling")
+    controls.show(); controls.cancel()
     for _ in 0..<100 {
       if playback.bitrate != nil { break }
       try await Task.sleep(for: .milliseconds(100))
@@ -393,9 +407,9 @@ import AVFoundation
 
   func testAngelThumpStatisticsAndRecovery() async throws {
     let defaults = UserDefaults.standard, previous = UserDefaults.standard.object(forKey: "showBitrate")
-    let previousLatency = defaults.object(forKey: "angelthumpLowLatency")
-    defaults.set(true, forKey: "angelthumpLowLatency")
-    defer { defaults.set(previous, forKey: "showBitrate"); defaults.set(previousLatency, forKey: "angelthumpLowLatency") }
+    let previousLatency = defaults.object(forKey: HLSLowLatency.preferenceKey)
+    defaults.set(true, forKey: HLSLowLatency.preferenceKey)
+    defer { defaults.set(previous, forKey: "showBitrate"); defaults.set(previousLatency, forKey: HLSLowLatency.preferenceKey) }
     defaults.set(true, forKey: "showBitrate")
     let playback = NativePlayback()
     defer { playback.stop() }
@@ -408,7 +422,7 @@ import AVFoundation
       try await Task.sleep(for: .milliseconds(200))
     }
     XCTAssertTrue(playback.hls?.engine.isReadyToPlay == true, playback.error ?? "No ready player")
-    XCTAssertNil(playback.bitrate, "A closed menu performs no bitrate-specific updates")
+    XCTAssertNil(playback.bitrate, "Hidden controls perform no bitrate-specific updates")
     let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
     let controls = PlaybackControls()
     let host = UIHostingController(rootView: PlayerView(source: source, chatGesturesEnabled: false,
@@ -444,7 +458,7 @@ import AVFoundation
     try await Task.sleep(for: .milliseconds(100))
     let samples = ChatBenchmarkMetrics.bitrateSamples
     try await Task.sleep(for: .seconds(2))
-    XCTAssertEqual(ChatBenchmarkMetrics.bitrateSamples, samples, "Closed menus stop bitrate-specific work")
+    XCTAssertEqual(ChatBenchmarkMetrics.bitrateSamples, samples, "Hidden controls stop bitrate-specific work")
     XCTAssertNil(playback.bitrate)
     if let quality = playback.variants.first?.id {
       playback.chooseQuality(quality)

@@ -179,7 +179,7 @@ import ImageIO
   func testNativeEmoteRendering() async throws {
     let emotes = EmoteStore()
     await emotes.load(force: true)
-    guard let styles = emotes.benchmarkStyles else { throw XCTSkip("Legacy UIKit decoder: known format failures recorded by baseline screenshots") }
+    let styles = emotes.stylesheet
     let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
     let names = ["Listening", "pepeW", "PepoPunch"]
     let feed = Feed()
@@ -294,7 +294,7 @@ import ImageIO
   }
   private func verifyReportedEmotes(cold: Bool) async throws {
     let store = EmoteStore()
-    if cold { await store.clearBenchmarkCache() }
+    if cold { await store.assets.clearBenchmarkCache() }
     await store.load(force: true)
     let names = ["ARRIVE", "BlackGuyLaptop", "Classic", "HUH", "COKEJAW"]
     XCTAssertTrue(Set(names).isSubset(of: Set(store.catalog.keys)), "Authoritative catalog unavailable: \(store.status ?? "none")")
@@ -371,7 +371,6 @@ import ImageIO
 
 @MainActor extension ChatBenchmarkTests {
   func testScrollToBottomButton() async throws {
-    guard ChatBenchmarkMetrics.hasScrollToBottom else { throw XCTSkip("Baseline predates the scroll-to-bottom feature") }
     let store = EmoteStore(), chat = ChatStore()
     var messages = (0..<500).map { ChatMessage(payload: ["uuid": "bottom-\($0)", "nick": "EscapeAltDelete", "data": "Message \($0)"]) }
     func list() -> ChatList {

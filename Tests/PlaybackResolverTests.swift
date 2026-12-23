@@ -195,10 +195,10 @@ enum PlaybackResolverTests {
 
     let twitch = #"{"data":{"streamPlaybackAccessToken":{"value":"{}","signature":"fixture"}}}"#
     PlaybackProtocol.prepare(["gql.twitch.tv/gql": (200, twitch), "usher.ttvnw.net/api/v2/channel/hls/channel.m3u8": (200, master)])
-    let previous = UserDefaults.standard.object(forKey: "twitchLowLatency")
-    defer { UserDefaults.standard.set(previous, forKey: "twitchLowLatency") }
+    let previous = UserDefaults.standard.object(forKey: HLSLowLatency.preferenceKey)
+    defer { UserDefaults.standard.set(previous, forKey: HLSLowLatency.preferenceKey) }
     for enabled in [false, true] {
-      UserDefaults.standard.set(enabled, forKey: "twitchLowLatency")
+      UserDefaults.standard.set(enabled, forKey: HLSLowLatency.preferenceKey)
       PlaybackProtocol.prepare(["gql.twitch.tv/gql": (200, twitch), "usher.ttvnw.net/api/v2/channel/hls/channel.m3u8": (200, master)])
       let media = try await resolver.resolve(StreamSource(provider: .twitch, key: "channel"))
       precondition(media.variants?.count == 1 && PlaybackProtocol.count == 2)
@@ -276,7 +276,7 @@ enum PlaybackResolverTests {
     }
 
     do {
-      let keys = ["kickLowLatency", "twitchAdBlocking"]
+      let keys = [HLSLowLatency.preferenceKey, "twitchAdBlocking"]
       let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
       defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
       UserDefaults.standard.set(true, forKey: "twitchAdBlocking")
@@ -291,7 +291,7 @@ enum PlaybackResolverTests {
         #EXT-X-PREFETCH:https://test.hls.live-video.net/101.ts
         """ + "\n"
       for enabled in [false, true] {
-        UserDefaults.standard.set(enabled, forKey: "kickLowLatency")
+        UserDefaults.standard.set(enabled, forKey: HLSLowLatency.preferenceKey)
         PlaybackProtocol.prepare([
           "test.playback.live-video.net/master.m3u8": (200, kickMaster),
           "test.playlist.live-video.net/hd.m3u8": (200, kickMedia),

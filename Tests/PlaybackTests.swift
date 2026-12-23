@@ -15,7 +15,6 @@ import Foundation
       ("https://linkers.ooo/streaming/channels/ozma", .linkers, "ozma"),
       ("https://www.linkers.ooo/streaming/channels/ozma/?autoplay=1", .linkers, "ozma"),
       ("https://linkers.ooo/streaming/embed/channels/ozma", .linkers, "ozma"),
-      ("https://linkers.ooo/streaming?channel=ozma", .linkers, "ozma"),
       ("https://linkers.ooo/streaming/embed/player/ozma?autoplay=1", .linkers, "ozma"),
       ("https://www.youtube.com/@channel/live", .youtube, "@channel"),
       ("https://www.youtube.com/watch?v=live-id", .youtube, "live-id"),
@@ -39,8 +38,7 @@ import Foundation
       "https://linkers.ooo.evil.example/user/ozma", "http://linkers.ooo/user/ozma", "https://name@linkers.ooo/user/ozma",
       "https://linkers.ooo/streaming/channels/", "https://linkers.ooo/streaming/channels/ozma/extra",
       "https://linkers.ooo.evil.example/streaming/channels/ozma",
-      "https://linkers.ooo/streaming/embed/player/ozma/extra", "https://linkers.ooo/streaming?channel=../ozma",
-      "https://linkers.ooo.evil.example/streaming?channel=ozma"] {
+      "https://linkers.ooo/streaming/embed/player/ozma/extra", "https://linkers.ooo/streaming?channel=ozma"] {
       do { _ = try StreamSource.parse(invalid); preconditionFailure("Invalid Linkers channel") }
       catch SourceError.invalid {}
     }

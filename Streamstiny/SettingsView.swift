@@ -36,11 +36,7 @@ struct PlaybackPreferencesView: View {
   @AppStorage("automaticCatchUp") private var automaticCatchUp = false
   @AppStorage("targetBuffer") private var targetBuffer = 3.0
   @AppStorage("highestQuality") private var highestQuality = false
-  @AppStorage("twitchLowLatency") private var twitchLowLatency = false
-  @AppStorage("kickLowLatency") private var kickLowLatency = false
-  @AppStorage("youtubeLowLatency") private var youtubeLowLatency = false
-  @AppStorage("angelthumpLowLatency") private var angelthumpLowLatency = false
-  @AppStorage("linkersLowLatency") private var linkersLowLatency = false
+  @AppStorage(HLSLowLatency.preferenceKey) private var lowLatency = false
   @AppStorage("twitchAdBlocking") private var twitchAdBlocking = false
   @AppStorage("showViewers") private var showViewers = false
   @AppStorage("showDGGViewers") private var showDGGViewers = false
@@ -59,34 +55,16 @@ struct PlaybackPreferencesView: View {
       Section("Streams") {
         Toggle("Enable Stream Pinning", isOn: $enablePinning)
       }
-      Section("Quality") {
+      Section {
         Toggle("Start at highest quality", isOn: $highestQuality)
+        Toggle("Low latency", isOn: $lowLatency)
+      } header: { Text("Quality") } footer: {
+        Text("Low latency plays closer to live on all supported streams. It may cause more buffering on slower connections.")
       }
       Section {
-        Toggle("Low latency", isOn: $twitchLowLatency)
         Toggle("Block Twitch ads", isOn: $twitchAdBlocking)
       } header: { Text("Twitch") } footer: {
-        Text("Low latency downloads video segments before they finish and may buffer more on slower connections. Ad blocking uses a clean alternative stream when available and waits instead of playing detected ads when none is available. Quality may temporarily decrease during ads and returns when the selected stream is clean. Applies when opening or reloading a stream.")
-      }
-      Section {
-        Toggle("Low latency", isOn: $kickLowLatency)
-      } header: { Text("Kick") } footer: {
-        Text("Downloads advertised video segments before they finish. May buffer more on slower connections.")
-      }
-      Section {
-        Toggle("Low latency", isOn: $youtubeLowLatency)
-      } header: { Text("YouTube") } footer: {
-        Text("Experimental. Starts at the newest available live segment and may buffer more. YouTube's broadcast latency still applies.")
-      }
-      Section {
-        Toggle("Low latency", isOn: $angelthumpLowLatency)
-      } header: { Text("AngelThump") } footer: {
-        Text("Starts closer to the live edge using completed segments. This is not early-segment streaming and may buffer more on slower connections.")
-      }
-      Section {
-        Toggle("Low latency", isOn: $linkersLowLatency)
-      } header: { Text("Linkers") } footer: {
-        Text("Starts closer to the live edge using completed segments. May buffer more on slower connections.")
+        Text("Ad blocking uses a clean alternative stream when available and waits instead of playing detected ads when none is available. Quality may temporarily decrease during ads and returns when the selected stream is clean. Applies when opening or reloading a stream.")
       }
       Section("Stream information") {
         Toggle("Show Bitrate", isOn: $showBitrate)

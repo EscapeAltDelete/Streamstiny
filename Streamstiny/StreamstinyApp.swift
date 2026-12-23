@@ -5,6 +5,7 @@ import UserNotifications
 @main struct StreamstinyApp: App {
   private let notificationDelegate = ChatNotificationDelegate()
   init() {
+    HLSLowLatency.migratePreference()
     KSOptions.logLevel = .panic
     KSOptions.logger = SilentPlaybackLog()
     UNUserNotificationCenter.current().delegate = notificationDelegate
@@ -57,7 +58,7 @@ struct ContentView: View {
         PlayerView(
           source: library.selected, blocked: library.banned[library.selected.id],
           chatGesturesEnabled: landscape, playback: playback, controls: controls, library: library,
-          statisticsObscured: settings || sources || chatTools || emotePicker || whispers || chat.requestedProfile != nil || chat.error != nil,
+          gesturesBlocked: settings || sources || chatTools || emotePicker || whispers || chat.requestedProfile != nil || chat.error != nil,
           addStream: { sources = true }
         ) { showChat.toggle() }
         .frame(

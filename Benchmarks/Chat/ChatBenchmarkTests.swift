@@ -65,7 +65,7 @@ import WebKit
   func testChatPerformance() async throws {
     let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
     let emotes = EmoteStore()
-    await emotes.clearBenchmarkCache()
+    await emotes.assets.clearBenchmarkCache()
     // In the application the chat surface exists before the picker opens.
     // Keep that context alive for both implementations, without loading emotes.
     let emptyFeed = Feed()
@@ -96,19 +96,13 @@ import WebKit
       while monitor.times.isEmpty && CACurrentMediaTime() - started < 3 { try await Task.sleep(for: .milliseconds(5)) }
       XCTAssertFalse(monitor.times.isEmpty, "Display callbacks must be available for a valid measurement")
       let first = CACurrentMediaTime() - started
-      if emotes.benchmarkStyles != nil {
-        for _ in 0..<250 {
-          if findWeb(controller.view) != nil { break }
-          try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertNotNil(findWeb(controller.view), "A valid WebKit sample requires the picker renderer")
+      for _ in 0..<250 {
+        if findWeb(controller.view) != nil { break }
+        try await Task.sleep(for: .milliseconds(20))
       }
-      let web = findWeb(controller.view)
-      var readyMilliseconds = first * 1000
-      if let web {
-        try await startBrowserFrames(web)
-        readyMilliseconds = (CACurrentMediaTime() - started) * 1000
-      }
+      let web = try XCTUnwrap(findWeb(controller.view))
+      try await startBrowserFrames(web)
+      let readyMilliseconds = (CACurrentMediaTime() - started) * 1000
       try await Task.sleep(for: .seconds(2))
       if phase == "scroll_picker", let scroll = findScroll(controller.view) {
         scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.contentSize.height - scroll.bounds.height)), animated: true)
@@ -121,11 +115,13 @@ import WebKit
       metrics["content_ready_ms"] = readyMilliseconds
       metrics["picker_width"] = controller.view.bounds.width
       metrics["picker_height"] = controller.view.bounds.height
-      if let web { for (key, value) in try await browserFrames(web) { metrics[key] = value } }
+      for (key, value) in try await browserFrames(web) { metrics[key] = value }
       metrics["app_resident_bytes"] = residentBytes()
-      metrics["download_calls_cumulative"] = Double(ChatBenchmarkMetrics.requests)
-      metrics["download_bytes_cumulative"] = Double(ChatBenchmarkMetrics.bytes)
-      for (key, value) in await emotes.benchmarkMetrics() { metrics[key] = value }
+      let downloads = await emotes.assets.metrics
+      metrics["download_calls_cumulative"] = Double(downloads.requests)
+      metrics["download_bytes_cumulative"] = Double(downloads.bytes)
+      metrics["http_cache_hits_cumulative"] = Double(downloads.cacheHits)
+      metrics["deduplicated_cumulative"] = Double(downloads.deduplicated)
       for (key, value) in refreshMetrics() { metrics[key] = value }
       results[phase] = metrics
       snapshot(window, name: phase)
@@ -141,8 +137,8 @@ import WebKit
     let timeline = background
     try await Task.sleep(for: .seconds(2))
     let monitor = Frames(); monitor.start()
-    let web = findWeb(timeline.view)
-    if let web { try await startBrowserFrames(web) }
+    let web = try XCTUnwrap(findWeb(timeline.view))
+    try await startBrowserFrames(web)
     ChatBenchmarkMetrics.refreshTimes = []
     let loadStartUnix = Date().timeIntervalSince1970
     for index in 0..<100 {
@@ -150,7 +146,7 @@ import WebKit
       try await Task.sleep(for: .milliseconds(50))
     }
     var metrics = monitor.stop(); metrics["app_resident_bytes"] = residentBytes()
-    if let web { for (key, value) in try await browserFrames(web) { metrics[key] = value } }
+    for (key, value) in try await browserFrames(web) { metrics[key] = value }
     metrics["sample_started_unix"] = loadStartUnix
     metrics["sample_ended_unix"] = Date().timeIntervalSince1970
     for (key, value) in refreshMetrics() { metrics[key] = value }
@@ -165,8 +161,8 @@ import WebKit
     try await Task.sleep(for: .seconds(3))
     let historyStart = Date().timeIntervalSince1970
     let historyFrames = Frames(); historyFrames.start()
-    let historyWeb = findWeb(timeline.view)
-    if let historyWeb { try await startBrowserFrames(historyWeb) }
+    let historyWeb = try XCTUnwrap(findWeb(timeline.view))
+    try await startBrowserFrames(historyWeb)
     ChatBenchmarkMetrics.refreshTimes = []
     for index in 0..<100 {
       feed.messages = Array((feed.messages + (0..<5).map { plain(5000 + index * 5 + $0) }).suffix(5000))
@@ -174,12 +170,13 @@ import WebKit
     }
     var history = historyFrames.stop()
     for (key, value) in refreshMetrics() { history[key] = value }
-    if let historyWeb { for (key, value) in try await browserFrames(historyWeb) { history[key] = value } }
+    for (key, value) in try await browserFrames(historyWeb) { history[key] = value }
     history["sample_started_unix"] = historyStart
     history["sample_ended_unix"] = Date().timeIntervalSince1970
     history["app_resident_bytes"] = residentBytes()
     results["retained_plain_history"] = history
-    if let web = historyWeb {
+    do {
+      let web = historyWeb
       let _: Bool = try await javascript(web, "window.scrollTo(0,document.scrollingElement.scrollHeight/2);return true;")
       try await Task.sleep(for: .milliseconds(150))
       try await startBrowserFrames(web)

@@ -98,16 +98,26 @@ enum HLSPlaylist {
 
 // Expose advertised open segments to the existing reader; media stays on the CDN.
 enum HLSLowLatency {
-  static func enabled(for provider: StreamSource.Provider) -> Bool {
+  static let preferenceKey = "lowLatency"
+
+  static func migratePreference() {
+    let defaults = UserDefaults.standard
+    guard defaults.object(forKey: preferenceKey) == nil else { return }
+    let legacy = ["twitchLowLatency", "kickLowLatency", "youtubeLowLatency", "angelthumpLowLatency", "linkersLowLatency"]
+    defaults.set(legacy.contains { defaults.bool(forKey: $0) }, forKey: preferenceKey)
+  }
+
+  static func supports(_ provider: StreamSource.Provider) -> Bool {
     switch provider {
-    case .twitch: return UserDefaults.standard.bool(forKey: "twitchLowLatency")
-    case .kick: return UserDefaults.standard.bool(forKey: "kickLowLatency")
-    case .youtube: return UserDefaults.standard.bool(forKey: "youtubeLowLatency")
-    case .angelthump: return UserDefaults.standard.bool(forKey: "angelthumpLowLatency")
-    case .linkers: return UserDefaults.standard.bool(forKey: "linkersLowLatency")
+    case .twitch, .kick, .youtube, .angelthump, .linkers: return true
     default: return false
     }
   }
+
+  static func enabled(for provider: StreamSource.Provider) -> Bool {
+    supports(provider) && UserDefaults.standard.bool(forKey: preferenceKey)
+  }
+
   static func expand(_ text: String, provider: StreamSource.Provider = .twitch) -> String {
     let prefetch = provider == .kick ? "#EXT-X-PREFETCH" : "#EXT-X-TWITCH-PREFETCH"
     guard (provider == .twitch || provider == .kick) && text.contains(prefetch + ":"),

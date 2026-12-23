@@ -647,15 +647,11 @@ struct PlayerView: View {
   let playback: NativePlayback
   let controls: PlaybackControls
   let library: StreamLibrary
-  var statisticsObscured = false
+  var gesturesBlocked = false
   let addStream: () -> Void
   let toggleChat: () -> Void
   @Environment(\.scenePhase) private var scenePhase
-  @AppStorage("twitchLowLatency") private var twitchLowLatency = false
-  @AppStorage("kickLowLatency") private var kickLowLatency = false
-  @AppStorage("youtubeLowLatency") private var youtubeLowLatency = false
-  @AppStorage("angelthumpLowLatency") private var angelthumpLowLatency = false
-  @AppStorage("linkersLowLatency") private var linkersLowLatency = false
+  @AppStorage(HLSLowLatency.preferenceKey) private var lowLatency = false
   @AppStorage("automaticCatchUp") private var automaticCatchUp = false
   @AppStorage("targetBuffer") private var targetBuffer = 3.0
   @AppStorage("highestQuality") private var highestQuality = false
@@ -711,20 +707,8 @@ struct PlayerView: View {
       configurePlayback()
       if blocked == nil { await playback.load(source) } else { playback.stop() }
     }
-    .onChange(of: twitchLowLatency) { _, _ in
-      if source.provider == .twitch { playback.reload() }
-    }
-    .onChange(of: kickLowLatency) { _, _ in
-      if source.provider == .kick { playback.reload() }
-    }
-    .onChange(of: youtubeLowLatency) { _, _ in
-      if source.provider == .youtube { playback.reload() }
-    }
-    .onChange(of: angelthumpLowLatency) { _, _ in
-      if source.provider == .angelthump { playback.reload() }
-    }
-    .onChange(of: linkersLowLatency) { _, _ in
-      if source.provider == .linkers { playback.reload() }
+    .onChange(of: lowLatency) { _, _ in
+      if blocked == nil, HLSLowLatency.supports(source.provider) { playback.reload() }
     }
     .onChange(of: automaticCatchUp) { _, _ in configurePlayback() }
     .onChange(of: targetBuffer) { _, _ in configurePlayback() }
@@ -756,10 +740,10 @@ struct PlayerView: View {
   }
 
   private var gesturesEnabled: Bool {
-    !statisticsObscured && !controls.settingsPresented && !controls.menuPresented && scenePhase == .active
+    !gesturesBlocked && !controls.settingsPresented && !controls.menuPresented && scenePhase == .active
   }
 
-  private var statisticsVisible: Bool { controls.visible && gesturesEnabled }
+  private var statisticsVisible: Bool { controls.visible && scenePhase == .active }
 
   private var speedLabel: String {
     playback.playbackRate.formatted(.number.precision(.fractionLength(0...1))) + "×"

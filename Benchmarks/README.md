@@ -5,8 +5,9 @@ The workflow builds an isolated test host from production sources and uploads
 the results as the `chat-benchmark` artifact.
 
 - Use `platform=catalyst` for chat performance and process memory samples.
-  Supply a compatible commit SHA in `baseline_ref` to compare two revisions on
-  the same runner. Enable `shared_assets` to use the current asset loader for both.
+  Supply a commit SHA in `baseline_ref` to compare two revisions on the same runner.
+  Both revisions must use the WebKit renderer, `ChatAssetLoader` and the scroll-to-bottom
+  button. Enable `shared_assets` to use the current asset loader for both.
 - Use `platform=simulator` for iOS checks. Enable `include_player` to exercise
   the player and settings. The iOS 18.5 [WebKit workaround](https://bugs.webkit.org/show_bug.cgi?id=293831)
   applies only to the test host.

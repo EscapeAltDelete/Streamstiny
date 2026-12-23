@@ -7,8 +7,7 @@ enum PlaybackResolver {
 enum TwitchResolver { static let userAgent = PlaybackResolver.userAgent }
 
 @MainActor enum ChatBenchmarkMetrics {
-  static var requests = 0
-  static var bytes = 0
+  static var bitrateSamples = 0
   static var refreshTimes: [Double] = []
 }
 

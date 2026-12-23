@@ -26,11 +26,7 @@ for path in names:
     # The hosted runner forces Reduce Motion. Compare both implementations with
     # animations explicitly enabled; production accessibility behavior is untouched.
     text = text.replace("UIAccessibility.isReduceMotionEnabled", "false")
-    if path.name == "EmoteStore.swift":
-        # Hold the catalog source constant when measuring the legacy decoder.
-        text = text.replace('"https://cdn.destiny.gg/" + path', '"https://r2cdn.destiny.gg/" + path')
-        text = text.replace("let (data, response) = try await session.data(from: url)", "ChatBenchmarkMetrics.requests += 1\n        let (data, response) = try await session.data(from: url)\n        ChatBenchmarkMetrics.bytes += data.count")
-    if path.name == "ChatList.swift" and "ChatWebCoordinator" in text:
+    if path.name == "ChatList.swift":
         text = text.replace("      guard ready else { return }", """      guard ready else { return }
       let refreshStarted = ProcessInfo.processInfo.systemUptime
       defer { ChatBenchmarkMetrics.refreshTimes.append((ProcessInfo.processInfo.systemUptime - refreshStarted) * 1000) }""", 1)
@@ -43,40 +39,16 @@ with (source / "ChatStore.swift").open("a") as output:
 with (source / "StreamDirectory.swift").open("a") as output:
     output.write('\n@MainActor extension StreamLibrary { func benchmarkConsume(_ event: DirectoryEvent) { connected = true; consume(event) } }\n')
 host = Path("Benchmarks/Chat/Host.swift").read_text()
-button = "true" if "chatScrollToBottom" in (source / "ChatList.swift").read_text() else "false"
-host = host.replace("  static var requests = 0", f"  static let hasScrollToBottom = {button}\n  static var requests = 0")
 if include_player:
     start = host.index("enum PlaybackResolver {")
     end = host.index("@MainActor enum ChatBenchmarkMetrics", start)
     host = host[:start] + host[end:]
-    host = host.replace("  static var requests = 0", "  static var bitrateSamples = 0\n  static var requests = 0")
-if "let assets: ChatAssetLoader" in (source / "EmoteStore.swift").read_text():
-    host += '''\n@MainActor extension EmoteStore {
-  func benchmarkMetrics() async -> [String: Double] {
-    let value = await assets.metrics
-    return ["download_calls_cumulative": Double(value.requests), "download_bytes_cumulative": Double(value.bytes),
-      "http_cache_hits_cumulative": Double(value.cacheHits), "deduplicated_cumulative": Double(value.deduplicated)]
-  }
-  var benchmarkStyles: String? { stylesheet }
-  func clearBenchmarkCache() async { await assets.clearBenchmarkCache() }
-}\n'''
-    with (source / "ChatAssetLoader.swift").open("a") as output:
-        output.write('''\nextension ChatAssetLoader {
+with (source / "ChatAssetLoader.swift").open("a") as output:
+    output.write('''\nextension ChatAssetLoader {
   func clearBenchmarkCache() {
     session.configuration.urlCache?.removeAllCachedResponses()
     if let snapshotURL { try? FileManager.default.removeItem(at: snapshotURL) }
   }
-}\n''')
-else:
-    host += '''\n@MainActor extension EmoteStore {
-  func benchmarkMetrics() async -> [String: Double] {
-    ["download_calls_cumulative": Double(ChatBenchmarkMetrics.requests), "download_bytes_cumulative": Double(ChatBenchmarkMetrics.bytes)]
-  }
-  var benchmarkStyles: String? { nil }
-}\n'''
-    with (source / "EmoteStore.swift").open("a") as output:
-        output.write('''\n@MainActor extension EmoteStore {
-  func clearBenchmarkCache() async { session.configuration.urlCache?.removeAllCachedResponses() }
 }\n''')
 (source / "Host.swift").write_text(host)
 for path in production.glob("Chat*.js"):
