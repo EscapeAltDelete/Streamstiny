@@ -1,0 +1,11 @@
+Streamstiny © 2026 EscapeAltDelete — GPL-3.0-only, without warranty.
+Source and build scripts: select the tag matching the app version at
+https://github.com/EscapeAltDelete/Streamstiny/tags
+
+KSPlayer 2.3.4 (GPLv3) — audio and picture-in-picture fixes by EscapeAltDelete
+(2026-10-15 to 2026-12-19, scripts/patch_playback.py).
+https://github.com/kingslay/KSPlayer/tree/2.3.4
+FFmpegKit 6.1.5 (GPLv3)
+https://github.com/kingslay/FFmpegKit/tree/6.1.5
+
+See GPL-3.0.txt for redistribution terms and the warranty disclaimer.
