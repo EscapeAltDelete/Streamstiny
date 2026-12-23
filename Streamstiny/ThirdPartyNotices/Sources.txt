@@ -1,4 +1,5 @@
-Streamstiny is Copyright 2026 EscapeAltDelete and licensed under GNU GPL version 3 only (GPL-3.0-only).
+Streamstiny original code: Copyright 2026 EscapeAltDelete.
+PolyForm Noncommercial License 1.0.0: https://polyformproject.org/licenses/noncommercial/1.0.0
 This build uses KSPlayer 2.3.4 (GPLv3) and FFmpegKit 6.1.5 (GPLv3), including native codec components.
 Corresponding Streamstiny build sources and build instructions are available to recipients at:
 https://github.com/EscapeAltDelete/Streamstiny
@@ -7,5 +8,6 @@ https://github.com/kingslay/KSPlayer/tree/2.3.4
 https://github.com/kingslay/FFmpegKit/tree/6.1.5
 KSPlayer includes audio-selection and render-buffer fixes in scripts/patch_playback.py in the Streamstiny repository.
 The included license texts apply to their respective components and portions derived from them.
-When distributing the application, provide the corresponding source code, including the playback fixes and build scripts, under the applicable GPLv3 terms.
-Preserve the included copyright and license notices. No noncommercial restriction applies to Streamstiny under this license.
+The PolyForm noncommercial restriction does not apply to GPLv3 components or code derived from them.
+Do not distribute the combined application without compatible licensing rights for all components.
+Preserve the included copyright and license notices.
