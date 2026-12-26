@@ -178,9 +178,9 @@ struct ContentView: View {
         } label: {
           Image(systemName: "gearshape")
         }
-        .font(.body).frame(width: 36, height: 32)
+        .frame(width: 36, height: 32)
         .accessibilityLabel("Chat settings")
-      }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 8)
+      }.font(ChatComposerToolbar.iconFont).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 8)
       if let pinned = chat.pinned, chat.dismissedPin != pinned.id {
         ChatPinView(message: pinned, chat: chat, emotes: emotes, fontSize: fontSize,
           onStream: { library.select($0) })
@@ -193,8 +193,7 @@ struct ContentView: View {
         messages: chat.activeRecipient == nil ? [] : emotes.combining(chat.visibleMessages(from: 0)),
         liveEnd: chat.activeRecipient == nil ? chat.buffer.messages.endIndex : nil, emotes: emotes,
         fontSize: fontSize, timestamps: timestamps,
-        onReply: { draft = "\($0) " }, onWhisper: { chat.openConversation($0) },
-        onIgnore: { chat.ignore($0) }, onStream: { library.select($0) }, chat: chat,
+        onStream: { library.select($0) }, chat: chat,
         stateRevision: chat.renderingRevision(live: chat.activeRecipient == nil) ^ emotes.revision, watchingFocus: chat.watchingFocus
       )
       .accessibilityIdentifier("chat")
@@ -215,16 +214,17 @@ struct ContentView: View {
         TextField(
           chat.identity != nil ? "Message chat" : "Sign in through Account settings", text: $draft,
           axis: .vertical
-        ).lineLimit(1...4).textFieldStyle(.roundedBorder).onSubmit { send() }
+        ).lineLimit(1...4).textFieldStyle(.roundedBorder).frame(minHeight: 44).onSubmit { send() }
         Button(action: send) {
-          Image(systemName: "arrow.up.circle.fill").font(.title2)
-            .frame(width: ChatComposerToolbar.buttonSize)
+          Image(systemName: "arrow.up.circle.fill").font(.title)
+            .frame(width: ChatComposerToolbar.buttonSize, height: ChatComposerToolbar.buttonSize)
+            .contentShape(Rectangle())
         }
           .disabled(
             sending || (!chat.canSend && !draft.hasPrefix("/"))
               || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           ).accessibilityLabel("Send message")
-      }.padding(12)
+      }.padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
       composerToolbar
     }.background(Color(.systemBackground))
   }
@@ -253,7 +253,8 @@ struct ContentView: View {
         }
         composerExtras
       }
-    }.padding(.horizontal, 12).padding(.bottom, 6)
+    }.font(ChatComposerToolbar.iconFont).foregroundStyle(.secondary)
+      .padding(.horizontal, 12).padding(.bottom, 6)
   }
 
   private var composerExtras: some View {

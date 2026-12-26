@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ChatComposerToolbar: View {
+  static let iconFont = Font.subheadline
   static let buttonSize: CGFloat = 44
   static let actionsWidth = buttonSize * 3
   let chat: ChatStore
@@ -49,7 +50,7 @@ struct ChatComposerToolbar: View {
 
   static func glyph(_ symbol: String, active: Bool = false) -> some View {
     Image(systemName: symbol)
-      .font(.body)
+      .font(iconFont)
       .foregroundStyle(active ? Color.accentColor : Color.secondary)
       .frame(width: buttonSize, height: buttonSize)
       .contentShape(Rectangle())

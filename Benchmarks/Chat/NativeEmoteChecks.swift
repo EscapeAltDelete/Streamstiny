@@ -24,7 +24,44 @@ import ImageIO
     XCTFail("Chat renderer never produced message content")
     throw URLError(.timedOut)
   }
-  func testMessageActionsAndPruning() async throws {
+  func testNameFocusProfileAndSystemMessages() async throws {
+    let chat = ChatStore()
+    chat.benchmarkConsume(.names([ChatUser(["nick": "Alice"]), ChatUser(["nick": "Bob"])]))
+    let messages = [
+      ChatMessage(payload: ["nick": "Alice", "data": "Hello"]),
+      ChatMessage(payload: ["nick": "Bob", "data": "@Alice, hi"]),
+      ChatMessage(payload: ["data": "Broadcast text"], kind: "BROADCAST"),
+      ChatMessage(payload: ["data": "Info text"], kind: "SYSTEM"),
+      ChatMessage(payload: ["data": "Error text"], kind: "ERROR"),
+      ChatMessage(payload: ["data": "Command text"], kind: "COMMAND"),
+    ]
+    let coordinator = ChatList(messages: messages, emotes: EmoteStore(), fontSize: 16, timestamps: false,
+      onStream: { _ in }, chat: chat).makeCoordinator()
+    let web = coordinator.makeWebView()
+    defer { coordinator.stop(); web.removeFromSuperview() }
+    let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
+    window.addSubview(web)
+    web.frame = window.bounds
+    try await waitForRenderer(web)
+    let valid: Bool = try await javascript(web, """
+      const [a,b]=document.querySelectorAll('.msg-user');
+      a.querySelector('.user').click();
+      if(getComputedStyle(b).opacity!=='0.3')return false;
+      b.querySelector('.text').click();
+      if(getComputedStyle(b).opacity!=='1')return false;
+      return b.querySelector('.chat-user')?.dataset.nick==='Alice' &&
+        ['broadcast','info','error','command'].every(type=>{
+          const row=document.querySelector('.msg-'+type);
+          return row && !row.querySelector('.byline') && row.querySelector('.text').textContent.endsWith('text');
+        });
+      """)
+    XCTAssertTrue(valid)
+    coordinator.handle(["id": messages[1].id, "action": "profile", "mention": "alice"])
+    XCTAssertEqual(chat.requestedProfile?.nick, "Alice")
+    coordinator.handle(["id": messages[1].id, "action": "profile"])
+    XCTAssertEqual(chat.requestedProfile?.nick, "Bob")
+  }
+  func testDeletedMessageTapsAndPruning() async throws {
     let defaults = UserDefaults.standard
     let previous = defaults.object(forKey: "removedChatMessages")
     defaults.set(1, forKey: "removedChatMessages")
@@ -36,7 +73,7 @@ import ImageIO
     let other = ChatMessage(payload: ["uuid": "stable-row", "nick": "Benchmark", "data": "Unchanged text"])
     func list(_ messages: [ChatMessage]) -> ChatList {
       ChatList(messages: messages, emotes: emotes, fontSize: 16, timestamps: false,
-        onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { _ in }, chat: chat)
+        onStream: { _ in }, chat: chat)
     }
     let coordinator = list([removed, other]).makeCoordinator()
     let web = coordinator.makeWebView()
@@ -56,19 +93,16 @@ import ImageIO
     let initialState: String = try await javascript(web, "window.stableRow=document.querySelector('[data-message=stable-row]');return JSON.stringify({text:document.querySelector('[data-message=removed-row]')?.textContent,width:innerWidth,height:innerHeight,metrics:ChatRenderer.metrics()});")
     XCTAssertTrue(initial, initialState)
     for expected in [true, false] {
-      let action = try XCTUnwrap(coordinator.actions(["id": removed.id]).first as? UIAction)
-      let button = UIButton(type: .system, primaryAction: action)
-      button.sendActions(for: .primaryActionTriggered)
+      let _: Bool = try await javascript(web, "document.querySelector('[data-message=removed-row] .reveal').click();return true;")
       var matches = false
       for _ in 0..<100 {
         matches = try await javascript(web, "return document.body.textContent.includes('Deleted text')===expected;", arguments: ["expected": expected])
         if matches { break }
         try await Task.sleep(for: .milliseconds(10))
       }
-      XCTAssertTrue(matches, "Reveal/hide must invalidate rendering without losing message actions")
+      XCTAssertTrue(matches, "Tap to reveal or hide must invalidate only the deleted row")
       let stable: Bool = try await javascript(web, "return stableRow===document.querySelector('[data-message=stable-row]');")
       XCTAssertTrue(stable)
-      XCTAssertFalse(coordinator.actions(["id": removed.id]).isEmpty)
     }
     let oldTags = defaults.object(forKey: "chatTags"), oldColors = defaults.object(forKey: "chatTagColors")
     defer { defaults.set(oldTags, forKey: "chatTags"); defaults.set(oldColors, forKey: "chatTagColors") }
@@ -98,7 +132,8 @@ import ImageIO
       if count == 0 { break }
       try await Task.sleep(for: .milliseconds(10))
     }
-    XCTAssertTrue(coordinator.actions(["id": removed.id]).isEmpty, "Pruning releases the canonical message state")
+    coordinator.handle(["id": removed.id, "action": "profile"])
+    XCTAssertNil(chat.requestedProfile, "Pruning releases the canonical message state")
   }
   func testLinkersAndSpotlightAttribution() async throws {
     let chat = ChatStore()
@@ -111,15 +146,14 @@ import ImageIO
     chat.benchmarkConsume(try ChatProtocol.decode(#"SPOTLIGHTS [{"key":"\#(key)","spotlightedBy":"Moderator"}]"#))
     var watched: StreamSource?
     let coordinator = ChatList(messages: [message], emotes: EmoteStore(), fontSize: 16, timestamps: false,
-      onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { watched = $0 }, chat: chat).makeCoordinator()
+      onStream: { watched = $0 }, chat: chat).makeCoordinator()
     let web = coordinator.makeWebView()
     defer { coordinator.stop(); web.removeFromSuperview() }
     let window = try XCTUnwrap((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first)
     window.addSubview(web)
     web.frame = window.bounds
     try await waitForRenderer(web)
-    let action = try XCTUnwrap(coordinator.actions(["id": message.id]).first { $0.title == "Watch in Streamstiny" } as? UIAction)
-    UIButton(type: .system, primaryAction: action).sendActions(for: .primaryActionTriggered)
+    coordinator.handle(["action": "link", "url": "https://www.destiny.gg/bigscreen#linkers/ozma"])
     XCTAssertEqual(watched, source)
 
     func check(_ expected: [String]) async throws {
@@ -143,7 +177,7 @@ import ImageIO
     let emotes = EmoteStore()
     func list() -> ChatList {
       ChatList(messages: [], liveEnd: chat.buffer.messages.endIndex, emotes: emotes, fontSize: 16, timestamps: false,
-        onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { _ in }, chat: chat)
+        onStream: { _ in }, chat: chat)
     }
     for i in 0..<chat.maximumMessages { chat.system("message \(i)") }
     await chat.stop()
@@ -375,7 +409,7 @@ import ImageIO
     var messages = (0..<500).map { ChatMessage(payload: ["uuid": "bottom-\($0)", "nick": "EscapeAltDelete", "data": "Message \($0)"]) }
     func list() -> ChatList {
       ChatList(messages: messages, emotes: store, fontSize: 16, timestamps: false,
-        onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { _ in }, chat: chat)
+        onStream: { _ in }, chat: chat)
     }
     let coordinator = list().makeCoordinator(), web = coordinator.makeWebView()
     defer { coordinator.stop(); web.removeFromSuperview() }

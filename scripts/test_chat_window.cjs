@@ -145,8 +145,7 @@ const assert = require('node:assert/strict');
         [...byline.children].every(child => child.getClientRects().length === 0);
       const two = counter.textContent === '2× combo';
       ChatRenderer.update({ revision: 11, records: [row(5, 'x5')] });
-      emote.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-      const menu = events.findLast(event => event.action === 'menu');
+      const nativeMenu = emote.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       window.comboFixture = { id, row, node, emote, byline };
 
       return {
@@ -156,7 +155,7 @@ const assert = require('node:assert/strict');
         keptEmote: node.querySelector('.emote') === emote && emote.textContent === 'Wave' &&
           emote.getAnimations()[0] === animation && animation.currentTime === 1250,
         keptRow: node.isConnected && ChatRenderer.metrics().replaced === replacements,
-        menu: menu.id === id && node.dataset.username === 'firstsender',
+        menu: nativeMenu && !events.some(event => event.action === 'menu') && node.dataset.username === 'firstsender',
       };
     });
     for (const [key, passed] of Object.entries(promoted)) assert(passed, 'Combo promotion: ' + key);
@@ -191,6 +190,41 @@ const assert = require('node:assert/strict');
       return emote.isConnected && node.lastElementChild.textContent === '4× combo';
     });
 
+    const gestures = await page.evaluate(async () => {
+      const row = (id, username, text) => ({
+        id, username, classes: 'msg-chat msg-user', accessibility: username,
+        html: `<a class="user">${username}</a><span class="text">${text}</span>`,
+      });
+      const rows = [row('a', 'alice', 'Hello'), row('b', 'bob', '<span class="chat-user" data-nick="ALICE">@ALICE</span>'), row('c', 'cai', 'Other')];
+      ChatRenderer.update({ records: rows, ids: rows.map(r => r.id) });
+      const find = id => document.querySelector(`[data-message="${id}"]`);
+      const opacity = id => getComputedStyle(find(id)).opacity;
+      const author = find('a').querySelector('.user');
+      author.click();
+      const nameFocus = opacity('a') === '1' && opacity('b') === '0.3';
+      ChatRenderer.update({ records: [row('d', 'alice', 'Again')], ids: ['a', 'b', 'c', 'd'] });
+      const liveFocus = opacity('d') === '1' && opacity('c') === '0.3';
+      author.click();
+      const toggledOff = opacity('b') === '1';
+      const mention = find('b').querySelector('.chat-user');
+      mention.click();
+      const conversation = opacity('a') === '1' && opacity('b') === '1' && opacity('c') === '0.3';
+      find('c').querySelector('.text').click();
+      const cleared = opacity('c') === '1';
+      const down = node => node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerType: 'touch' }));
+      down(author);
+      author.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 550));
+      const profiles = () => events.filter(event => event.action === 'profile');
+      const cancelled = !profiles().length;
+      down(mention);
+      await new Promise(resolve => setTimeout(resolve, 550));
+      mention.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      mention.click();
+      const profile = profiles().length === 1 && profiles()[0].id === 'b' && profiles()[0].mention === 'ALICE' && opacity('c') === '1';
+      return { nameFocus, liveFocus, toggledOff, conversation, cleared, cancelled, profile };
+    });
+    for (const [key, passed] of Object.entries(gestures)) assert(passed, 'Chat gesture: ' + key);
     assert.deepEqual(errors, []);
     console.log('Passed chat window, scroll, combo visibility and animation, resync, reorder and reset regressions');
   } finally { await browser.close(); }

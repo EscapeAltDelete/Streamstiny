@@ -61,7 +61,7 @@ struct ChatWhisperConversationSection: View {
         if !chat.hasSession {
           Text("Sign in to Destiny.gg in Account settings to see your whispers.").foregroundStyle(.secondary)
         } else if term.isEmpty {
-          Text("Long press a chat message to start a whisper.").foregroundStyle(.secondary)
+          Text("Hold a username and choose Whisper.").foregroundStyle(.secondary)
         } else {
           Text("No matching conversations loaded.").foregroundStyle(.secondary)
         }

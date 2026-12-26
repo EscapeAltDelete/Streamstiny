@@ -388,7 +388,11 @@ import Observation
     userRevision += 1
     if buffer.containsAuthor(id) { liveUserRevision += 1 }
   }
-  func system(_ text: String) { enqueue([ChatMessage(payload: ["data": text], kind: "SYSTEM")]) }
+  func system(_ text: String, kind: String = "SYSTEM", timestamp: Double? = nil) {
+    var payload: [String: Any] = ["data": text]
+    if let timestamp { payload["timestamp"] = timestamp }
+    enqueue([ChatMessage(payload: payload, kind: kind)])
+  }
   func openConversation(_ nick: String) {
     activeRecipient = nick
     conversationNames[nick.lowercased()] = nick
@@ -562,7 +566,8 @@ import Observation
     case .removeEvent(let id): paidEvents.removeAll { $0.id == id }; scheduleEvents()
     case .error(let failure):
       clearVote()
-      error = failure.message
+      if activeRecipient == nil { system(failure.message, kind: "ERROR") }
+      else { error = failure.message }
       if let seconds = failure.muteSeconds, seconds.isFinite, seconds > 0 {
         setMuteExpiry(Date().addingTimeInterval(min(seconds, 604800)))
       }
@@ -584,7 +589,15 @@ import Observation
           if until > Date() { setMuteExpiry(until) }
         }
       }
-      system("\(target): \(command.lowercased()) by \(actor)")
+      let verb = ["BAN": "banned", "UNBAN": "unbanned", "MUTE": "muted", "UNMUTE": "unmuted"][command]
+      if let verb {
+        let own = identity?.caseInsensitiveCompare(target) == .orderedSame
+        let subject = own ? "You have been" : target
+        let note = own && command == "BAN" ? " Check your profile for more information." : ""
+        system("\(subject) \(verb) by \(actor).\(note)", kind: "COMMAND", timestamp: timestamp)
+      } else {
+        system("\(target) died.", kind: "COMMAND", timestamp: timestamp)
+      }
     case .names(let list):
       userRevision += 1
       liveUserRevision += 1
@@ -597,7 +610,10 @@ import Observation
         if users.removeValue(forKey: id) != nil { userChanged(id) }
         userRoster.remove(id)
       }
-    case .subOnly(let tier): subOnly = tier
+    case .subOnly(let tier, let actor, let timestamp):
+      subOnly = tier
+      let by = actor.flatMap { $0.isEmpty ? nil : " by \($0)" } ?? ""
+      system("Subscriber only mode \(tier > 0 ? "enabled" : "disabled")\(by).", kind: "COMMAND", timestamp: timestamp)
     case .poll(let poll): startPoll(poll)
     case .pollStop(let result): closePoll(result)
     case .vote(let option, let quantity): poll?.recordVote(option: option, quantity: quantity)

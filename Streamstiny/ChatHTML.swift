@@ -20,7 +20,9 @@ enum ChatHTML {
     return String(decoding: result, as: UTF8.self)
   }
   private static let tokens = try! NSRegularExpression(pattern: #"\S+|\s+"#)
-  static func body(_ text: String, links: Bool = true, emote: (String) -> URL?) -> String {
+  private static let mention = try! NSRegularExpression(pattern: #"^@?([a-zA-Z0-9_]{3,20})(?=$|[.?!,])"#)
+  static func body(_ text: String, links: Bool = true, isUser: (String) -> Bool = { _ in false },
+                   emote: (String) -> URL?) -> String {
     tokens.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match -> String? in
       guard let range = Range(match.range, in: text) else { return nil }
       let word = String(text[range])
@@ -28,9 +30,15 @@ enum ChatHTML {
         let name = escape(word)
         return "<div title=\"\(name)\" class=\"emote \(name) not-visible\" data-resource=\"\(escape(resource.absoluteString))\">\(name) </div>"
       }
-      guard links, !word.allSatisfy(\.isWhitespace) else { return escape(word) }
+      guard !word.allSatisfy(\.isWhitespace) else { return escape(word) }
+      let matches = links ? ChatLinks.matches(in: word) : []
+      if matches.isEmpty, let match = mention.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)),
+        let nick = Range(match.range(at: 1), in: word), isUser(String(word[nick])) {
+        return "<span class=\"chat-user\" data-nick=\"\(word[nick])\">\(escape(String(word[..<nick.upperBound])))</span>"
+          + escape(String(word[nick.upperBound...]))
+      }
       var result = "", start = word.startIndex
-      for match in ChatLinks.matches(in: word) {
+      for match in matches {
         guard let span = Range(match.range, in: word), span.lowerBound >= start else { continue }
         result += escape(String(word[start..<span.lowerBound]))
         result += "<a class=\"externallink\" href=\"\(escape(match.url.absoluteString))\">\(escape(String(word[span])))</a>"

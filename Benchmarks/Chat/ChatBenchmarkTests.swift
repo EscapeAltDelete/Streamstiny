@@ -34,7 +34,7 @@ import WebKit
     var body: some View {
       if feed.visible {
       ChatList(messages: emotes.combining(feed.messages), emotes: emotes, fontSize: 16, timestamps: true,
-        onReply: { _ in }, onWhisper: { _ in }, onIgnore: { _ in }, onStream: { _ in }, stateRevision: emotes.revision)
+        onStream: { _ in }, stateRevision: emotes.revision)
       }
     }
   }

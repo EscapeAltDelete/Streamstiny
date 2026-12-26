@@ -7,9 +7,6 @@ struct ChatList: UIViewRepresentable {
   let emotes: EmoteStore
   let fontSize: Double
   let timestamps: Bool
-  let onReply: (String) -> Void
-  let onWhisper: (String) -> Void
-  let onIgnore: (String) -> Void
   let onStream: (StreamSource) -> Void
   var chat: ChatStore? = nil
   var stateRevision = 0
@@ -39,7 +36,6 @@ struct ChatList: UIViewRepresentable {
     private weak var bottomButton: UIButton?
     private let formatter = DateFormatter()
     private static let tagColors = ["green":"#34c759", "yellow":"#ffcc00", "orange":"#ff9500", "red":"#ff3b30", "purple":"#af52de", "blue":"#007aff", "sky":"#32ade6", "lime":"#00c7be", "pink":"#ff2d55", "black":"CanvasText"]
-    private let announcement = UIImage(systemName: "megaphone.fill")?.withTintColor(.systemBlue, renderingMode: .alwaysOriginal).pngData()?.base64EncodedString()
     private struct RenderContext: Equatable {
       let options: String
       let revision: Int
@@ -193,7 +189,7 @@ struct ChatList: UIViewRepresentable {
       let message = input.message, user = input.user
       let hidden = message.removed && ChatPreferences.removedMessages == 1 && !input.revealed
       let actionBody = hidden ? nil : message.actionBody
-      var body = hidden ? "[message deleted · long press to reveal]" : rules.censored(actionBody.map(String.init) ?? message.text)
+      var body = hidden ? "[message deleted · tap to reveal]" : rules.censored(actionBody.map(String.init) ?? message.text)
       let sensitive = rules.sensitive(message.text)
       if sensitive {
         for match in ChatLinks.matches(in: body).reversed() {
@@ -203,6 +199,12 @@ struct ChatList: UIViewRepresentable {
       var html = ""
       html += "<time class=\"time\" data-unixtimestamp=\"" + String(format: "%.0f", message.timestamp) + "\"" + (parent.timestamps ? "" : " hidden") + ">"
         + ChatHTML.escape(formatter.string(from: Date(timeIntervalSince1970: message.timestamp / 1000))) + "</time> "
+      if ["SYSTEM", "COMMAND", "ERROR", "BROADCAST"].contains(message.kind) {
+        let type = message.kind == "SYSTEM" ? "info" : message.kind.lowercased()
+        html += "<span class=\"text\">" + ChatHTML.body(body, links: !sensitive) { emotes.catalog[$0] } + "</span>"
+        return ["id": message.id, "html": html, "classes": "msg-chat msg-\(type)", "username": "",
+          "accessibility": "\(message.heading ?? "Chat"): \(body)"]
+      }
       var attribution = ""
       if let name = input.spotlightedBy, !name.isEmpty {
         attribution = "spotlighted by \(name)"
@@ -213,13 +215,13 @@ struct ChatList: UIViewRepresentable {
       html += "<span class=\"features\">" + badges.map(ChatHTML.flair).joined() + "</span> "
       let tagColor = input.tagColor.flatMap { Self.tagColors[$0] }
       let title = message.heading ?? message.nick
-      if message.kind == "BROADCAST", message.heading == "Announcement", let announcement {
-        html += "<img class=\"announcement\" alt=\"\" src=\"data:image/png;base64," + announcement + "\"> "
-      }
       html += ChatHTML.username(title, features: user.features, prioritizedFlairs: emotes.flairs, tagColor: tagColor)
         + "<span class=\"ctrl\">" + (actionBody != nil ? " " : message.whisper ? " whispered: " : ": ") + "</span>"
       if let tag = input.tag, !tag.isEmpty { html += "<span class=\"tag\">[" + ChatHTML.escape(tag) + "]</span>" }
-      html += "</span><span class=\"text\">" + ChatHTML.body(body, links: !hidden && !sensitive) { word in
+      let reveal = message.removed && ChatPreferences.removedMessages == 1
+      html += "</span><span class=\"text\(reveal ? " reveal" : "")\">" + ChatHTML.body(body, links: !hidden && !sensitive, isUser: { name in
+        !hidden && self.parent.chat?.users[name.lowercased()] != nil
+      }) { word in
         emotes.canUse(word, user: user) && !hidden ? emotes.catalog[word] : nil
       } + "</span>"
       if sensitive && !hidden { html += " <span class=\"time\">[sensitive links hidden]</span>" }
@@ -230,7 +232,7 @@ struct ChatList: UIViewRepresentable {
       }
       let combo = message.comboNicks.count
       let group = [50, 30, 20, 10, 5, 2].first { combo >= $0 } ?? 2
-      let classes = "msg-chat " + (combo > 1 ? "msg-emote" : "msg-user") + (combo <= 1 && actionBody != nil ? " action msg-me" : "") + (message.whisper ? " msg-whisper" : "") + (message.removed ? " removed" : "") + (body.hasPrefix(">") ? " green" : "") + " " + user.features.map(ChatHTML.escape).joined(separator: " ")
+      let classes = "msg-chat " + (combo > 1 ? "msg-emote" : "msg-user") + (message.kind == "PIN" ? " msg-pinned" : "") + (combo <= 1 && actionBody != nil ? " action msg-me" : "") + (message.whisper ? " msg-whisper" : "") + (message.removed ? " removed" : "") + (body.hasPrefix(">") ? " green" : "") + " " + user.features.map(ChatHTML.escape).joined(separator: " ")
       let background = message.kind == "PIN" ? "transparent"
         : UserDefaults.standard.bool(forKey: "highlightChatTags") && tagColor != nil ? "color-mix(in srgb," + tagColor! + " 12%,transparent)"
         : input.highlighted ? "rgba(255,204,0,.12)" : input.spotlightedBy != nil ? "rgba(255,149,0,.15)" : message.heading != nil ? "rgba(128,128,128,.1)" : ""
@@ -257,94 +259,22 @@ struct ChatList: UIViewRepresentable {
       }
       if request["action"] as? String == "link", let address = request["url"] as? String,
         let url = URL(string: address), ["https", "http"].contains(url.scheme) { open(url) }
-      if request["action"] as? String == "profile", let id = request["id"] as? String,
-        let message = inputs[id]?.message { parent.chat?.requestedProfile = parent.chat?.users[message.nick.lowercased()] ?? message.user }
-    }
-    override func actions(_ request: [String: Any]) -> [UIMenuElement] {
-      guard let id = request["id"] as? String, let message = inputs[id]?.message else { return [] }
-      return actions(message)
+      guard let id = request["id"] as? String, let message = inputs[id]?.message else { return }
+      if request["action"] as? String == "profile", let chat = parent.chat {
+        if let nick = request["mention"] as? String, !nick.isEmpty {
+          chat.requestedProfile = chat.users[nick.lowercased()] ?? ChatUser(["nick": nick])
+        } else if !message.user.nick.isEmpty {
+          chat.requestedProfile = chat.users[message.user.id] ?? message.user
+        }
+      }
+      if request["action"] as? String == "reveal", message.removed, ChatPreferences.removedMessages == 1 {
+        if !revealed.insert(id).inserted { revealed.remove(id) }
+        cursor = nil
+        refresh()
+      }
     }
     private func open(_ url: URL) {
       if let source = ChatLinks.stream(at: url) { parent.onStream(source) } else { UIApplication.shared.open(url) }
-    }
-    private func actions(_ message: ChatMessage) -> [UIMenuElement] {
-      // Row actions still use the real first message, not every participant.
-      let firstAuthor = message.comboNicks.count > 1 ? message.nick : nil
-      var actions: [UIMenuElement] = [
-        UIAction(title: firstAuthor.map { "Reply to \($0)" } ?? "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) {
-          [weak self] _ in
-          self?.parent.onReply(message.nick)
-        },
-        UIAction(title: firstAuthor.map { "Whisper to \($0)" } ?? "Whisper", image: UIImage(systemName: "envelope")) { [weak self] _ in
-          self?.parent.onWhisper(message.nick)
-        },
-        UIAction(title: firstAuthor == nil ? "Copy" : "Copy first message", image: UIImage(systemName: "doc.on.doc")) { _ in
-          UIPasteboard.general.string = message.text
-        },
-        UIAction(title: firstAuthor.map { "Ignore \($0)" } ?? "Ignore user", image: UIImage(systemName: "person.slash")) {
-          [weak self] _ in
-          self?.parent.onIgnore(message.nick)
-        },
-      ]
-      if message.removed {
-        actions.insert(UIAction(title: revealed.contains(message.id) ? "Hide deleted text" : "Reveal deleted text", image: UIImage(systemName: "eye")) { [weak self] _ in
-          guard let self else { return }
-          if revealed.contains(message.id) { revealed.remove(message.id) } else { revealed.insert(message.id) }
-          cursor = nil
-          refresh()
-        }, at: 0)
-      }
-      if let chat = parent.chat {
-        actions.append(UIAction(title: firstAuthor.map { "Profile and badges for \($0)" } ?? "Profile and badges",
-          image: UIImage(systemName: "person.crop.circle")) { _ in
-          chat.requestedProfile = chat.users[message.nick.lowercased()] ?? message.user
-        })
-        let highlighted = chat.highlighted.contains(message.nick.lowercased())
-        let highlightTitle = firstAuthor.map { highlighted ? "Remove highlight for \($0)" : "Highlight \($0)" }
-          ?? (highlighted ? "Remove highlight" : "Highlight user")
-        actions.append(UIAction(title: highlightTitle,
-          image: UIImage(systemName: "highlighter")) { _ in
-          chat.highlight(message.nick, enabled: !chat.highlighted.contains(message.nick.lowercased()))
-        })
-        // Private messages and local command results must never be published through moderator actions.
-        if chat.account?.moderator == true, message.kind == "MSG", !message.whisper {
-          let key = message.spotlightIdentity
-          let spotlighted = chat.spotlights[key] != nil
-          let spotlightTitle = spotlighted ? "Remove spotlight" : "Spotlight message"
-          actions.append(UIAction(title: firstAuthor.map { spotlightTitle + " (\($0))" } ?? spotlightTitle,
-            image: UIImage(systemName: "sparkles")) { _ in
-            Task {
-              do {
-                try await chat.transmit(spotlighted ? "UNSPOTLIGHT" : "SPOTLIGHT", spotlighted
-                  ? ["data": key] : ["nick": message.nick, "messageTimestamp": message.timestamp, "data": message.text])
-              } catch { chat.error = error.localizedDescription }
-            }
-          })
-          actions.append(UIAction(title: firstAuthor.map { "Pin first message (\($0))" } ?? "Pin message",
-            image: UIImage(systemName: "pin")) { _ in
-            Task { _ = await chat.send("/pin " + message.text) }
-          })
-          actions.append(UIAction(title: firstAuthor.map { "Mute \($0) for 10 minutes" } ?? "Mute for 10 minutes",
-            image: UIImage(systemName: "speaker.slash")) { _ in
-            Task { _ = await chat.send("/mute " + message.nick + " 10m") }
-          })
-        }
-      }
-      let links = ChatPreferences.sensitive(message.text) ? [] : ChatLinks.matches(in: message.text)
-      if !links.isEmpty {
-        for match in links {
-          if let source = try? StreamSource.parse(match.url.absoluteString), source.provider != .direct {
-            actions.append(UIAction(title: "Watch in Streamstiny", image: UIImage(systemName: "play.rectangle")) { [weak self] _ in self?.parent.onStream(source) })
-          }
-        }
-      }
-      actions += links.map { match in
-        UIAction(
-          title: "Open \(ChatLinks.stream(at: match.url)?.title ?? match.url.host ?? "link")",
-          image: UIImage(systemName: "link")
-        ) { [weak self] _ in self?.open(match.url) }
-      }
-      return actions
     }
   }
 }

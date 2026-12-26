@@ -4,6 +4,26 @@
   const content = document.getElementById('content');
   const style = document.getElementById('native-styles');
   const records = new Map();
+  const focused = new Set();
+  function applyFocus(node) {
+    if (focused.size && focused.has(node.dataset.username)) node.dataset.focused = 'true';
+    else delete node.dataset.focused;
+  }
+  function toggleFocus(target) {
+    if (target) {
+      const author = target.closest('[data-message]')?.dataset.username;
+      const nick = target.dataset.nick?.toLowerCase() || author;
+      if (!nick) return;
+      // Destiny.gg's default mention click keeps the author in the conversation.
+      if (target.dataset.nick && author && author !== nick) focused.add(author);
+      if (focused.has(nick)) focused.delete(nick); else focused.add(nick);
+    } else {
+      if (!focused.size) return;
+      focused.clear();
+    }
+    content.classList.toggle('focus', focused.size > 0);
+    for (const { node } of records.values()) applyFocus(node);
+  }
   const resources = new Map();
   const failedResources = new Set();
   const decoded = new Map(), resourceVersions = new Map();
@@ -280,6 +300,7 @@
     }
   }
   function clear() {
+    focused.clear();
     cancelScroll();
     clearTimeout(retireTimer); retireTimer = 0; retiredHeight = 0; content.style.paddingTop = '';
     rows.disconnect(); forget(content); content.replaceChildren(); records.clear(); pickerSignature = ''; profileSignature = '';
@@ -418,6 +439,7 @@
       const hadCombo = item.node.hasAttribute('data-combo'), hasCombo = record.combo > 1;
       item.node.className = record.classes;
       item.node.dataset.username = record.username;
+      if (focused.size) applyFocus(item.node);
       if (hasCombo) {
         item.node.dataset.combo = String(record.combo);
         item.node.dataset.comboGroup = record.comboGroup;
@@ -527,7 +549,7 @@
   function update(data) {
     stats.updates++;
     if (data.mode && data.mode !== mode) { clear(); mode = data.mode; }
-    if (content.className !== mode) {
+    if (!content.classList.contains(mode)) {
       content.className = mode;
       content.setAttribute('role', mode === 'chat' ? 'list' : 'group');
     }
@@ -556,26 +578,34 @@
     if (holding) { holding = false; event.preventDefault(); return; }
     const emote = event.target.closest('.emote-item');
     if (emote && !emote.disabled) { send({ action: 'insert', name: emote.dataset.name }); return; }
+    const user = event.target.closest('.user, .chat-user');
+    if (user) { toggleFocus(user); return; }
+    toggleFocus(null);
     const link = event.target.closest('a[href]');
     if (link) { event.preventDefault(); send({ action: 'link', url: link.getAttribute('href') }); return; }
-    const user = event.target.closest('.user');
-    if (user) send({ action: 'profile', id: user.closest('[data-message]')?.dataset.message });
+    const deleted = event.target.closest('.reveal');
+    if (deleted && !window.getSelection()?.toString()) {
+      send({ action: 'reveal', id: deleted.closest('[data-message]').dataset.message });
+    }
   });
   function menu(event) {
     const emote = event.target.closest('.emote-item');
-    const message = event.target.closest('[data-message]');
-    if (!emote && !message) return;
+    const user = event.target.closest('.user, .chat-user');
+    if ((!emote && !user) || !event.target.isConnected) return;
     event.preventDefault();
     clearTimeout(holdTimer);
     if (holding) return;
     holding = true;
-    send({ action: 'menu', id: message?.dataset.message, name: emote?.dataset.name, x: event.clientX, y: event.clientY });
+    if (emote) send({ action: 'menu', name: emote.dataset.name, x: event.clientX, y: event.clientY });
+    else send({ action: 'profile', id: user.closest('[data-message]')?.dataset.message, mention: user.dataset.nick || '' });
   }
   content.addEventListener('contextmenu', menu);
   content.addEventListener('pointerdown', event => {
     holding = false; startPoint = [event.clientX, event.clientY];
     clearTimeout(holdTimer);
-    if (event.pointerType !== 'mouse') holdTimer = setTimeout(() => menu(event), 550);
+    if (event.isPrimary !== false && event.target.closest('.user, .chat-user, .emote-item')) {
+      holdTimer = setTimeout(() => menu(event), 500);
+    }
   }, { passive: true });
   for (const name of ['pointerup', 'pointercancel']) content.addEventListener(name, () => clearTimeout(holdTimer), { passive: true });
   content.addEventListener('pointermove', event => {

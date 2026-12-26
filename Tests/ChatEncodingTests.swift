@@ -77,7 +77,7 @@ enum ChatEncodingTests {
     let extended = ChatMessage.combiningEmotes([third], after: pair[0]) { word, _ in word == "Wave" }
     precondition(extended == [triple], "An incoming batch must extend the previous combo")
     precondition(triple.comboNicks == ["Alice", "Bob", "Alice"], "Counts messages, not unique nicknames")
-    precondition(triple.accessibilityLabel(title: "Alice", hidden: true) == "Alice: Message deleted")
+    precondition(triple.accessibilityLabel(title: "Alice", hidden: true) == "Alice: Message deleted. Tap to reveal.")
 
     var removed = row("removed", "Cai")
     removed.removed = true

@@ -13,34 +13,30 @@ struct StreamMenu: View {
     }
     .accessibilityLabel("Choose stream")
     .popover(isPresented: $controls.menuPresented, arrowEdge: .top) {
-      NavigationStack {
-        List {
-          Section("Now Playing") {
-            row(library.selected, name: library.name(for: library.selected))
-          }
-          let pinned = enablePinning ? library.pinned.filter { $0.id != library.selected.id } : []
-          if !pinned.isEmpty {
-            Section("Pinned") {
-              ForEach(pinned) { item in row(item.source, name: library.name(for: item.source)) }
-            }
-          }
-          let pinnedIDs = enablePinning ? Set(library.pinned.map(\.id)) : []
-          let live = library.directory.filter { $0.id != library.selected.id && !pinnedIDs.contains($0.id) }
-          if !live.isEmpty {
-            Section("Live streams") {
-              ForEach(live) { item in row(item.source, name: item.name) }
-            }
-          }
-          Button {
-            controls.menuPresented = false
-            addStream()
-          } label: { Label("Add stream", systemImage: "plus") }
+      List {
+        Section("Now Playing") {
+          row(library.selected, name: library.name(for: library.selected))
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Streams").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { controls.menuPresented = false } } }
+        let pinned = enablePinning ? library.pinned.filter { $0.id != library.selected.id } : []
+        if !pinned.isEmpty {
+          Section("Pinned") {
+            ForEach(pinned) { item in row(item.source, name: library.name(for: item.source)) }
+          }
+        }
+        let pinnedIDs = Set(pinned.map(\.id))
+        let live = library.directory.filter { $0.id != library.selected.id && !pinnedIDs.contains($0.id) }
+        if !live.isEmpty {
+          Section("Live streams") {
+            ForEach(live) { item in row(item.source, name: item.name) }
+          }
+        }
+        Button {
+          controls.menuPresented = false
+          addStream()
+        } label: { Label("Add stream", systemImage: "plus") }
       }
-      .frame(idealWidth: 360, idealHeight: 480)
+      .listStyle(.insetGrouped)
+      .frame(idealWidth: 360, idealHeight: 436)
       .presentationCompactAdaptation(.popover)
       .tint(.blue)
       .foregroundStyle(Color.primary)

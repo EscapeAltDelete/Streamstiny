@@ -128,7 +128,7 @@ const execFile = promisify(require('node:child_process').execFile);
     await page.locator('.PepoPunch').dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 20, clientY: 20 });
     await page.waitForTimeout(600);
     await page.locator('.PepoPunch').dispatchEvent('contextmenu', { clientX: 20, clientY: 20 });
-    assert.equal(await page.evaluate(() => events.filter(event => event.action === 'menu').length), menus + 1, 'A touch long press must open exactly one native menu');
+    assert.equal(await page.evaluate(() => events.filter(event => event.action === 'menu').length), menus, 'Message selection must use the native menu');
     await page.evaluate(() => {
       const node = document.querySelector('.PepoPunch'); node.style.animation = 'none'; void node.offsetWidth; node.style.animation = '';
       node.getAnimations().forEach(animation => { animation.pause(); animation.currentTime = 750; });

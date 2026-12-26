@@ -83,7 +83,7 @@ extension ChatStore {
       guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], reply["success"] as? Bool == true else {
         throw ChatInputError.invalidCommand("Destiny.gg did not accept the hosting request.")
       }
-    case "hint": system("Tap a pin or poll to expand it. Long press a message for user actions. /help lists commands.")
+    case "hint": system("Tap a name to focus messages. Hold a name for user info. Tap deleted text to reveal it. /help lists commands.")
     case "open", "o":
       guard !target.isEmpty else { throw ChatInputError.invalidCommand("Usage: /open nick") }
       openConversation(target)

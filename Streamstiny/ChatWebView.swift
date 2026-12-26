@@ -2,12 +2,10 @@ import SwiftUI
 import WebKit
 import OSLog
 
-@MainActor class ChatWebCoordinator: NSObject, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate, UIEditMenuInteractionDelegate {
+@MainActor class ChatWebCoordinator: NSObject, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate {
   let emotes: EmoteStore
   weak var webView: WKWebView?
   private var downloads: [ObjectIdentifier: Task<Void, Never>] = [:]
-  private var editMenu: UIEditMenuInteraction?
-  private var menuRequest: [String: Any] = [:]
   private var sentCatalog = -1
   private var sentManifest = -1
   private static let parameters = ["update": ["payload"], "assetFinished": ["url", "success"], "scrollToBottom": []]
@@ -26,8 +24,6 @@ import OSLog
     view.scrollView.contentInsetAdjustmentBehavior = .never
     view.scrollView.keyboardDismissMode = .interactive
     view.allowsLinkPreview = false
-    let interaction = UIEditMenuInteraction(delegate: self)
-    view.addInteraction(interaction); editMenu = interaction
     webView = view
     loadDocument()
     return view
@@ -59,10 +55,23 @@ import OSLog
       .features {display:inline-flex;vertical-align:text-top;align-items:center;gap:3px}
       .flair {display:inline-block;flex-shrink:0;text-indent:-999em;overflow:hidden}
       .user {font-weight:600;color:CanvasText;text-decoration:none}
+      .user,.chat-user {cursor:pointer;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+      .reveal {cursor:pointer}
+      .focus .msg-chat {opacity:.3!important}
+      .focus .msg-chat[data-focused],.focus .msg-pinned {opacity:1!important}
       /* Destiny.gg's default username color in its dark theme. */
       @media (prefers-color-scheme: dark) {.user {color:#dcdcdc}}
       .ctrl {white-space:pre} .action .text {font-style:italic}
-      .announcement {width:1em;height:1em;vertical-align:middle} .removed .text {color:GrayText}
+      .removed .text {color:GrayText}
+      .msg-broadcast {background:#151515;color:#edea12;font-size:1.1em;font-weight:400;padding-block:10px}
+      .msg-broadcast a {color:inherit}
+      .msg-info .text:before,.msg-command .text:before,.msg-error .text:before {
+        display:inline-block;text-align:center;vertical-align:middle;margin-right:5px;width:16px;height:16px;
+        color:white;font:bold 12px/16px -apple-system;border-radius:50%
+      }
+      .msg-info .text:before {content:'i';background:#2860bc}
+      .msg-command .text:before {content:'!';background:#ffd331;color:#262000;border-radius:3px}
+      .msg-error .text:before {content:'!';background:#ba2020}
       .text {white-space:pre-wrap} .green .text {color:#38a34a}
       a[href] {color:LinkText} .tag {margin:0 4px;font-size:.85em}
       .emote {display:inline-block;position:relative;overflow:hidden;text-indent:-999em;white-space:nowrap}
@@ -93,7 +102,6 @@ import OSLog
   func refresh() {}
   func reset() {}
   func handle(_ message: [String: Any]) {}
-  func actions(_ message: [String: Any]) -> [UIMenuElement] { [] }
   func commonPayload(mode: String) -> [String: Any] {
     var payload: [String: Any] = ["mode": mode, "active": !emotes.suspended,
       "fontSize": UIFontMetrics.default.scaledValue(for: 16),
@@ -127,15 +135,7 @@ import OSLog
     guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
     if action == "ready" { ready = true; refresh() }
     else if action == "assetFailure" { emotes.assetFailed() }
-    else if action == "menu" {
-      menuRequest = body
-      guard !actions(body).isEmpty else { return }
-      let point = CGPoint(x: body["x"] as? Double ?? 0, y: body["y"] as? Double ?? 0)
-      editMenu?.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
-    } else { handle(body) }
-  }
-  func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
-    UIMenu(children: suggestedActions + actions(menuRequest))
+    else { handle(body) }
   }
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
     let url = navigationAction.request.url
@@ -191,12 +191,15 @@ struct ChatAssetView: UIViewRepresentable {
   func makeUIView(context: Context) -> WKWebView {
     let view = context.coordinator.makeWebView()
     if mode == "badges" { view.scrollView.isScrollEnabled = false }
+    if mode == "picker" { view.addInteraction(context.coordinator.favoriteMenu) }
     return view
   }
   func updateUIView(_ uiView: WKWebView, context: Context) { context.coordinator.parent = self; context.coordinator.refresh() }
   static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) { coordinator.stop() }
-  @MainActor final class Coordinator: ChatWebCoordinator {
+  @MainActor final class Coordinator: ChatWebCoordinator, UIEditMenuInteractionDelegate {
     var parent: ChatAssetView
+    lazy var favoriteMenu = UIEditMenuInteraction(delegate: self)
+    private var favoriteName: String?
     init(_ parent: ChatAssetView) { self.parent = parent; super.init(emotes: parent.emotes) }
     override func refresh() {
       guard ready else { return }
@@ -214,17 +217,23 @@ struct ChatAssetView: UIViewRepresentable {
       call("update", arguments: ["payload": payload])
     }
     override func handle(_ message: [String: Any]) {
+      if message["action"] as? String == "menu", let name = message["name"] as? String, emotes.catalog[name] != nil {
+        favoriteName = name
+        let point = CGPoint(x: message["x"] as? Double ?? 0, y: message["y"] as? Double ?? 0)
+        favoriteMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+      }
       if message["action"] as? String == "insert", let name = message["name"] as? String,
         emotes.canUse(name, user: parent.account) { parent.onInsert(name) }
       if message["action"] as? String == "height", let height = message["height"] as? Double, height.isFinite {
         parent.onHeight(CGFloat(max(1, min(10000, height))))
       }
     }
-    override func actions(_ message: [String: Any]) -> [UIMenuElement] {
-      guard let name = message["name"] as? String, emotes.catalog[name] != nil else { return [] }
-      return [UIAction(title: emotes.favorites.contains(name) ? "Remove favorite" : "Favorite", image: UIImage(systemName: "star")) { [weak self] _ in
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
+      guard let name = favoriteName else { return nil }
+      let action = UIAction(title: emotes.favorites.contains(name) ? "Remove favorite" : "Favorite", image: UIImage(systemName: "star")) { [weak self] _ in
         self?.emotes.favorite(name)
-      }]
+      }
+      return UIMenu(children: suggestedActions + [action])
     }
   }
 }

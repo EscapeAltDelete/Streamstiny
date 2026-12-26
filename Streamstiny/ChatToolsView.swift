@@ -135,8 +135,7 @@ struct ChatPinView: View {
       }.padding(8)
       if expanded {
         ChatList(messages: [message], emotes: emotes, fontSize: fontSize, timestamps: true,
-          onReply: { chat.requestedReply = $0 }, onWhisper: { chat.openConversation($0) },
-          onIgnore: { chat.ignore($0) }, onStream: onStream, chat: chat, stateRevision: chat.renderingRevision() ^ emotes.revision, backgroundColor: .clear)
+          onStream: onStream, chat: chat, stateRevision: chat.renderingRevision() ^ emotes.revision, backgroundColor: .clear)
           .frame(height: 150)
         if chat.account?.moderator == true {
           Button("Unpin", role: .destructive) { Task { _ = await chat.send("/unpin") } }.font(.caption).padding(4)

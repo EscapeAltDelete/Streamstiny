@@ -47,8 +47,7 @@ private struct ChatEventDetail: View {
     NavigationStack {
       VStack {
         ChatList(messages: [message], emotes: emotes, fontSize: fontSize, timestamps: true,
-          onReply: { chat.requestedReply = $0 }, onWhisper: { chat.openConversation($0) },
-          onIgnore: { chat.ignore($0) }, onStream: onStream, chat: chat, stateRevision: chat.renderingRevision() ^ emotes.revision)
+          onStream: onStream, chat: chat, stateRevision: chat.renderingRevision() ^ emotes.revision)
         if message.kind.hasPrefix("VESTABOARD_") {
           if let board = message.board { VestaboardView(board: board).padding(.horizontal) }
           ForEach(message.contributors.indices, id: \.self) { index in
@@ -127,6 +126,7 @@ struct ChatUserProfileView: View {
           TextField("Note", text: Binding(get: { chat.tags[user.id] ?? "" }, set: { changedTag = true; chat.tag(user.nick, text: $0) }))
         }
         Section("Actions") {
+          Button { chat.requestedReply = user.nick; dismiss() } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
           Button { chat.openConversation(user.nick); dismiss() } label: { Label("Whisper", systemImage: "envelope") }
           Button(chat.ignored.contains(user.id) ? "Unignore" : "Ignore") {
             if chat.ignored.contains(user.id) { chat.unignore(user.nick) } else { chat.ignore(user.nick) }

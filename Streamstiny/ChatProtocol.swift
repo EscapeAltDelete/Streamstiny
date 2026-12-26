@@ -36,7 +36,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   }
 
   func accessibilityLabel(title: String, hidden: Bool) -> String {
-    if hidden { return "\(title): Message deleted" }
+    if hidden { return "\(title): Message deleted. Tap to reveal." }
     if comboNicks.count > 1 { return "\(comboNicks.count)-message \(emoteText) combo" }
     return "\(title): \(text)"
   }
@@ -111,7 +111,8 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
       let submitter = payload["submitter"] as? String ?? ""
       let amount = String(format: "%.2f", (payload["total"] as? Double ?? 0) / 100)
       heading = submitter.isEmpty ? "Vestaboard auction" : "Vestaboard · \(submitter) · $\(amount)"
-    case "SYSTEM": heading = "Chat"
+    case "SYSTEM", "COMMAND": heading = "Chat"
+    case "ERROR": heading = "Error"
     default: heading = nil
     }
     audio = (payload["audio"] as? String).flatMap(URL.init(string:)).flatMap {
@@ -135,7 +136,7 @@ enum ChatEvent: Sendable {
   case pinned(ChatMessage?)
   case names([ChatUser])
   case presence(joined: [ChatUser], removed: [String])
-  case subOnly(Int)
+  case subOnly(Int, actor: String?, timestamp: Double?)
   case poll(ChatPoll)
   case pollStop(ChatPoll.Result)
   case vote(option: Int?, quantity: Int)
@@ -197,7 +198,8 @@ enum ChatProtocol {
     case "QUIT": return .presence(joined: [], removed: [payload["nick"] as? String ?? ""])
     case "USERSDELTA": return .presence(joined: (payload["users"] as? [[String: Any]] ?? []).map(ChatUser.init),
       removed: (payload["removed"] as? [[String: Any]] ?? []).compactMap { $0["nick"] as? String })
-    case "SUBONLY": return .subOnly(payload["data"] as? String == "on" ? max(1, payload["tier"] as? Int ?? 1) : 0)
+    case "SUBONLY": return .subOnly(payload["data"] as? String == "on" ? max(1, payload["tier"] as? Int ?? 1) : 0,
+      actor: payload["nick"] as? String, timestamp: payload["timestamp"] as? Double)
     case "POLLSTART": return ChatPoll(payload).map(ChatEvent.poll) ?? .other
     case "POLLSTOP": return .pollStop(ChatPoll.Result(payload))
     case "VOTECAST": return .vote(option: ChatPoll.counter(payload["vote"]), quantity: ChatPoll.counter(payload["quantity"]) ?? 0)

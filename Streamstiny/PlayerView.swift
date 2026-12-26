@@ -819,14 +819,11 @@ struct PlaybackSettings: View {
 
   private var menuHeight: CGFloat {
     let rows = max(1, playback.variants.count) + (playback.supportsEdges ? 1 : 0)
-    return min(408, 200 + CGFloat(rows) * 44)
+    return min(364, 156 + CGFloat(rows) * 44)
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      Text("Quality").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 12).accessibilityAddTraits(.isHeader)
-      Divider()
       ScrollView {
         VStack(spacing: 0) {
           qualityRow("Automatic", id: nil)
@@ -843,18 +840,16 @@ struct PlaybackSettings: View {
           if playback.supportsEdges {
             PlaybackServerSettings(playback: playback)
           }
-          Divider()
           VStack(spacing: 4) { PlaybackQualityInfo(playback: playback) }
             .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.vertical, 10)
         }
       }
       .scrollBounceBehavior(.basedOnSize)
-      Divider()
       Button {
         dismiss()
         playback.reload()
       } label: {
-        Label("Reload Stream", systemImage: "arrow.clockwise")
+        Label("Reload", systemImage: "arrow.clockwise")
           .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
           .contentShape(Rectangle())
       }
