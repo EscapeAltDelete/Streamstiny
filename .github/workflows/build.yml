@@ -223,5 +223,15 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" build/streamstiny.ipa --clobber
           else
-            gh release create "$TAG" build/streamstiny.ipa --target "$COMMIT" --title "Streamstiny $TAG" --generate-notes
+            # Use a "Release notes:" paragraph of short bullets in the release
+            # commit. For a single change, the commit subject is enough.
+            gh api "repos/$GH_REPO/commits/$COMMIT" --jq '.commit.message' > build/commit.txt
+            awk '
+              NR == 1 { subject = $0 }
+              /^Release notes:$/ { notes = 1; next }
+              notes && /^- .+/ { print; count++; if (count == 4) exit; next }
+              notes && count { exit }
+              END { if (!count) print "- " subject }
+            ' build/commit.txt > build/notes.md
+            gh release create "$TAG" build/streamstiny.ipa --target "$COMMIT" --title "Streamstiny $TAG" --notes-file build/notes.md
           fi
