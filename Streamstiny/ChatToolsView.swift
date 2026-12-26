@@ -152,17 +152,24 @@ struct ChatToolsView: View {
   @AppStorage("focusChatMentions") private var focusMentions = false
   @State private var search = ""
   @State private var profile: ChatUser?
+  @State private var pendingFilter: String?
+  private func applyFilter() {
+    guard let query = pendingFilter else { return }
+    pendingFilter = nil
+    if chat.filter != query { chat.filter = query }
+  }
   var body: some View {
     NavigationStack {
       List {
         Section("Messages") {
-          TextField("Search chat", text: $chat.filter)
+          TextField("Search chat", text: Binding(get: { pendingFilter ?? chat.filter }, set: { pendingFilter = $0 }))
+            .onSubmit { applyFilter() }
           Toggle("Only messages mentioning me", isOn: $focusMentions)
             .onChange(of: focusMentions) { chat.settingsChanged() }
           Toggle("Fade messages watching other streams", isOn: $chat.watchingFocus)
           Toggle("Hide messages watching other streams", isOn: $chat.hideUnfocused)
           if chat.hideUnfocused && chat.watchingFocus { Text("Hiding is paused while fade focus is on.").font(.caption).foregroundStyle(.secondary) }
-          Button("Clear search") { chat.filter = ""; focusMentions = false }
+          Button("Clear search") { pendingFilter = nil; chat.filter = ""; focusMentions = false }
         }
         if let identity = chat.identity {
           Section("Account") {
@@ -187,7 +194,12 @@ struct ChatToolsView: View {
         .sheet(item: $profile) { user in ChatUserProfileView(emotes: emotes, initial: user, chat: chat) }
         .task { await chat.loadConversations() }
         .onAppear { chat.userRoster.show(chat.users, search: search) }
-        .onDisappear { chat.userRoster.hide() }
+        .task(id: pendingFilter) {
+          guard pendingFilter != nil else { return }
+          do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+          applyFilter()
+        }
+        .onDisappear { applyFilter(); chat.userRoster.hide() }
     }
   }
 }

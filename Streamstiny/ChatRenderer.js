@@ -6,7 +6,9 @@
   const records = new Map();
   const focused = new Set();
   function applyFocus(node) {
-    if (focused.size && focused.has(node.dataset.username)) node.dataset.focused = 'true';
+    const active = focused.has(node.dataset.username);
+    if (active === node.hasAttribute('data-focused')) return;
+    if (active) node.dataset.focused = 'true';
     else delete node.dataset.focused;
   }
   function toggleFocus(target) {
@@ -553,16 +555,18 @@
       content.className = mode;
       content.setAttribute('role', mode === 'chat' ? 'list' : 'group');
     }
+    let layoutChanged = false;
     if (data.stylesheet !== undefined && style.textContent !== data.stylesheet) {
       style.textContent = data.stylesheet; failedResources.clear(); resourceVersions.clear();
-      restoreRows();
+      layoutChanged = true;
     }
     if (data.manifest) { manifest = data.manifest; manifestVersion++; }
     if (data.favorites) favorites = new Set(data.favorites);
     if (data.account) account = data.account;
     if (data.fontSize && document.body.style.fontSize !== data.fontSize + 'px') {
-      document.body.style.fontSize = data.fontSize + 'px'; restoreRows();
+      document.body.style.fontSize = data.fontSize + 'px'; layoutChanged = true;
     }
+    if (layoutChanged) restoreRows();
     if (data.hideBadges !== undefined) document.documentElement.classList.toggle('hide-badges', data.hideBadges);
     if (data.active !== undefined) setActive(data.active);
     if (data.recovery !== undefined && data.recovery !== recovery) { recovery = data.recovery; retryFailedAssets(); }

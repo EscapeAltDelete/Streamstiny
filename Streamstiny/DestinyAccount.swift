@@ -5,9 +5,10 @@ import WebKit
 // Only Destiny.gg cookies are retained, in device-only Keychain storage.
 enum DestinyAccount {
   private static let service = "gg.streamstiny.session"
-  static var hasSession: Bool { !cookies.isEmpty }
-  static var cookies: [HTTPCookie] {
-    guard let encoded = TokenStore.read(service: service), let data = Data(base64Encoded: encoded),
+  private static let sessionLock = NSLock()
+  static var hasSession: Bool { !cookies(from: TokenStore.read(service: service)).isEmpty }
+  private static func cookies(from encoded: String?) -> [HTTPCookie] {
+    guard let encoded, let data = Data(base64Encoded: encoded),
       let records = try? JSONDecoder().decode([SavedCookie].self, from: data) else { return [] }
     return records.compactMap { $0.cookie }
   }
@@ -15,7 +16,7 @@ enum DestinyAccount {
     guard url.scheme == "https" || url.scheme == "wss",
       let host = url.host, ["www.destiny.gg", "destiny.gg", "chat.destiny.gg"].contains(host)
     else { return nil }
-    let eligible = cookies.filter { cookie in
+    let eligible = cookies(from: TokenStore.read(service: service)).filter { cookie in
       // The chat server authenticates the same website sid, although the
       // website issues it for www.destiny.gg rather than its chat subdomain.
       if host == "chat.destiny.gg" { return cookie.name == "sid" }
@@ -25,6 +26,9 @@ enum DestinyAccount {
     return eligible.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: eligible)["Cookie"]
   }
   static func save(_ incoming: [HTTPCookie]) throws {
+    try sessionLock.withLock { try persist(incoming, replacing: []) }
+  }
+  private static func persist(_ incoming: [HTTPCookie], replacing previous: [HTTPCookie]) throws {
     let records = incoming.filter {
       ["sid", "rememberme"].contains($0.name)
         && ["destiny.gg", ".destiny.gg", "www.destiny.gg", ".www.destiny.gg"].contains($0.domain.lowercased())
@@ -33,10 +37,11 @@ enum DestinyAccount {
     guard records.contains(where: { $0.name == "sid" }) else {
       throw ChatInputError.invalidCommand("Finish signing in to Destiny.gg before linking your account.")
     }
+    guard Set(records) != Set(previous.map(SavedCookie.init)) else { return }
     try TokenStore.save(try JSONEncoder().encode(records).base64EncodedString(), service: service)
   }
   static func signOut() throws {
-    try TokenStore.save("", service: service)
+    try sessionLock.withLock { try TokenStore.save("", service: service) }
     UserDefaults.standard.removeObject(forKey: "destinyLogin")
   }
   static func request(_ path: String, method: String = "GET", body: Data? = nil) async throws -> Data {
@@ -46,7 +51,8 @@ enum DestinyAccount {
     let config = URLSessionConfiguration.ephemeral
     let originalSession = TokenStore.read(service: service)
     let storage = config.httpCookieStorage
-    for cookie in cookies { storage?.setCookie(cookie) }
+    let originalCookies = cookies(from: originalSession)
+    for cookie in originalCookies { storage?.setCookie(cookie) }
     let session = URLSession(configuration: config)
     defer { session.invalidateAndCancel() }
     var request = URLRequest(url: url)
@@ -61,16 +67,20 @@ enum DestinyAccount {
       request.setValue("https://www.destiny.gg", forHTTPHeaderField: "Origin")
     }
     let (data, response) = try await session.data(for: request)
-    guard TokenStore.read(service: service) == originalSession else { throw CancellationError() }
-    guard let response = response as? HTTPURLResponse,
-      response.url?.host == "www.destiny.gg", response.url?.path.hasPrefix("/api/") == true,
-      (response.statusCode == 200 || response.statusCode == 204), data.count <= 2 * 1024 * 1024
-    else { throw ChatInputError.invalidCommand("Destiny.gg could not complete this request. Check your website sign-in.") }
-    // Keep rotated session cookies; do not persist unrelated provider cookies.
-    if hasSession { try save(storage?.cookies ?? cookies) }
+    // Keep the stale-response check and any rotation atomic with sign-out.
+    try sessionLock.withLock {
+      guard TokenStore.read(service: service) == originalSession else { throw CancellationError() }
+      guard let response = response as? HTTPURLResponse,
+        response.url?.host == "www.destiny.gg", response.url?.path.hasPrefix("/api/") == true,
+        (response.statusCode == 200 || response.statusCode == 204), data.count <= 2 * 1024 * 1024
+      else { throw ChatInputError.invalidCommand("Destiny.gg could not complete this request. Check your website sign-in.") }
+      if originalCookies.contains(where: { ($0.expiresDate ?? .distantFuture) > Date() }) {
+        try persist(storage?.cookies ?? originalCookies, replacing: originalCookies)
+      }
+    }
     return data
   }
-  private struct SavedCookie: Codable {
+  private struct SavedCookie: Codable, Hashable {
     let name: String
     let value: String
     let domain: String

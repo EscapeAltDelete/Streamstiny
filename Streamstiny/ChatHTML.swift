@@ -31,7 +31,11 @@ enum ChatHTML {
         return "<div title=\"\(name)\" class=\"emote \(name) not-visible\" data-resource=\"\(escape(resource.absoluteString))\">\(name) </div>"
       }
       guard !word.allSatisfy(\.isWhitespace) else { return escape(word) }
-      let matches = links ? ChatLinks.matches(in: word) : []
+      // Plain ASCII words and usernames cannot be URLs or stream shortcuts.
+      let plain = word.utf8.allSatisfy { byte in
+        (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 95 || byte == 64
+      }
+      let matches = links && !plain ? ChatLinks.matches(in: word) : []
       if matches.isEmpty, let match = mention.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)),
         let nick = Range(match.range(at: 1), in: word), isUser(String(word[nick])) {
         return "<span class=\"chat-user\" data-nick=\"\(word[nick])\">\(escape(String(word[..<nick.upperBound])))</span>"

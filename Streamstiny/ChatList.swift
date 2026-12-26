@@ -30,8 +30,6 @@ struct ChatList: UIViewRepresentable {
     private var cursor: Int?
     private var appearance: NSDictionary?
     private var updateRevision = 0
-    private var sending = false
-    private var pending = false
     private var revealed: Set<String> = []
     private weak var bottomButton: UIButton?
     private let formatter = DateFormatter()
@@ -42,7 +40,9 @@ struct ChatList: UIViewRepresentable {
       let chatRevision: Int?
       let chat: ObjectIdentifier?
       let watchingFocus: Bool
-      let mentionHighlight: Bool
+      let mentionNick: String?
+      let highlightedAuthors: Set<String>
+      let highlightWords: String
     }
     private struct Input: Equatable {
       let message: ChatMessage
@@ -83,14 +83,12 @@ struct ChatList: UIViewRepresentable {
       return view
     }
     override func reset() {
-      inputs.removeAll(); renderContext = nil; ids = []; sending = false; pending = false
+      inputs.removeAll(); renderContext = nil; ids = []
       cursor = nil; appearance = nil
       bottomButton?.layer.removeAllAnimations()
       bottomButton?.alpha = 0; bottomButton?.isHidden = true; bottomButton?.isUserInteractionEnabled = false
     }
-    override func refresh() {
-      guard ready else { return }
-      if sending { pending = true; return }
+    override func updatePayload() -> [String: Any]? {
       let defaults = UserDefaults.standard
       let rules = ChatPreferences.textRules
       let format = defaults.string(forKey: "chatTimestampFormat") ?? "HH:mm"
@@ -98,8 +96,13 @@ struct ChatList: UIViewRepresentable {
       let options = "\(emotes.catalogRevision):\(parent.timestamps):\(format):\(ChatPreferences.removedMessages):\(rules.configuration):\(defaults.bool(forKey: "previewChatImages")):\(defaults.bool(forKey: "highlightChatTags"))"
       let context = RenderContext(options: options, revision: parent.stateRevision,
         chatRevision: parent.chat?.renderingRevision(live: parent.liveEnd != nil), chat: parent.chat.map(ObjectIdentifier.init),
-        watchingFocus: parent.watchingFocus, mentionHighlight: !defaults.bool(forKey: "disableMentionHighlight"))
+        watchingFocus: parent.watchingFocus,
+        mentionNick: defaults.bool(forKey: "disableMentionHighlight") ? nil : parent.chat?.identity,
+        highlightedAuthors: parent.chat?.highlighted ?? [], highlightWords: rules.configuration.highlights)
       let reuse = renderContext == context
+      let reuseHighlights = renderContext?.mentionNick == context.mentionNick
+        && renderContext?.highlightedAuthors == context.highlightedAuthors
+        && renderContext?.highlightWords == context.highlightWords
       var updates: [[String: Any]] = []
       var payload = commonPayload(mode: "chat")
       payload["fontSize"] = UIFontMetrics.default.scaledValue(for: CGFloat(parent.fontSize))
@@ -115,30 +118,34 @@ struct ChatList: UIViewRepresentable {
       for message in rows {
         // Existing rows need no derived work until their content or context changes.
         let isRevealed = revealed.contains(message.id)
-        if reuse, let previous = inputs[message.id], previous.message == message, previous.revealed == isRevealed { continue }
+        let previous = inputs[message.id]
+        let unchanged = previous?.message == message
+        if reuse, unchanged, previous?.revealed == isRevealed { continue }
         let user = parent.chat?.users[message.nick.lowercased()] ?? message.user
-        let highlighted = parent.chat?.isHighlighted(message, rules: rules) ?? rules.highlighted(message.text)
+        let highlighted: Bool
+        if reuseHighlights, unchanged, let previous {
+          highlighted = previous.highlighted
+        } else {
+          highlighted = ChatVisibility.highlightedAuthor(message, highlights: context.highlightedAuthors)
+            || rules.highlighted(message.text)
+            || context.mentionNick.map { ChatStore.mentions($0, in: message.text) } == true
+        }
         let input = Input(message: message, user: user, tag: parent.chat?.tags[user.id], tagColor: parent.chat?.tagColors[user.id],
           highlighted: highlighted, spotlightedBy: parent.chat.flatMap {
             $0.spotlights.isEmpty ? nil : $0.spotlights[message.spotlightKey ?? message.spotlightIdentity]
           },
           faded: parent.watchingFocus && message.kind == "MSG" && !message.whisper && !highlighted && parent.chat?.isWatchingSame(message) != true,
           revealed: isRevealed, options: options)
-        if inputs[message.id] != input {
+        if previous != input {
           let record = render(input, rules: rules)
           inputs[message.id] = input; updates.append(record)
         }
       }
-      guard !updates.isEmpty || payload["ids"] != nil || payload["delta"] != nil || styleChanged || stylesheet != nil else { return }
+      guard !updates.isEmpty || payload["ids"] != nil || payload["delta"] != nil || styleChanged || stylesheet != nil else { return nil }
       updateRevision += 1
       payload["revision"] = updateRevision
       payload["records"] = updates
-      sending = true
-      call("update", arguments: ["payload": payload]) { [weak self] in
-        guard let self else { return }
-        sending = false
-        if pending { pending = false; refresh() }
-      }
+      return payload
     }
     private func reconcile(incremental: Bool, payload: inout [String: Any]) -> [ChatMessage] {
       let live = parent.liveEnd == nil || parent.chat?.activeRecipient != nil ? nil : parent.chat

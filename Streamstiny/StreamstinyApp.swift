@@ -203,7 +203,7 @@ struct ContentView: View {
       if let recipient = chat.activeRecipient {
         HStack {
           Text("Whisper to \(recipient)").font(.caption)
-          if DestinyAccount.hasSession {
+          if chat.hasSession {
             Button("Earlier") { Task { await chat.loadConversation(recipient, older: true) } }.font(.caption)
           }
           Spacer()

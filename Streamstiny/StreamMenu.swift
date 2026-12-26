@@ -13,21 +13,24 @@ struct StreamMenu: View {
     }
     .accessibilityLabel("Choose stream")
     .popover(isPresented: $controls.menuPresented, arrowEdge: .top) {
+      let directory = library.directory
+      let names = Dictionary(directory.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
       List {
         Section("Now Playing") {
-          row(library.selected, name: library.name(for: library.selected))
+          row(library.selected, name: library.name(for: library.selected),
+            pinned: enablePinning && library.pinned.contains { $0.id == library.selected.id })
         }
         let pinned = enablePinning ? library.pinned.filter { $0.id != library.selected.id } : []
         if !pinned.isEmpty {
           Section("Pinned") {
-            ForEach(pinned) { item in row(item.source, name: library.name(for: item.source)) }
+            ForEach(pinned) { item in row(item.source, name: names[item.id] ?? item.name, pinned: true) }
           }
         }
         let pinnedIDs = Set(pinned.map(\.id))
-        let live = library.directory.filter { $0.id != library.selected.id && !pinnedIDs.contains($0.id) }
+        let live = directory.filter { $0.id != library.selected.id && !pinnedIDs.contains($0.id) }
         if !live.isEmpty {
           Section("Live streams") {
-            ForEach(live) { item in row(item.source, name: item.name) }
+            ForEach(live) { item in row(item.source, name: item.name, pinned: false) }
           }
         }
         Button {
@@ -43,7 +46,7 @@ struct StreamMenu: View {
     }
   }
 
-  private func row(_ source: StreamSource, name: String) -> some View {
+  private func row(_ source: StreamSource, name: String, pinned: Bool) -> some View {
     HStack {
       Button {
         library.select(source)
@@ -59,7 +62,6 @@ struct StreamMenu: View {
         }.contentShape(Rectangle())
       }.accessibilityLabel("Play " + name)
       if enablePinning {
-        let pinned = library.pinned.contains { $0.id == source.id }
         Button { library.togglePin(source) } label: {
           Image(systemName: pinned ? "pin.fill" : "pin").frame(width: 44, height: 44)
         }

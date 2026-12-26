@@ -10,6 +10,8 @@ import OSLog
   private var sentManifest = -1
   private static let parameters = ["update": ["payload"], "assetFinished": ["url", "success"], "scrollToBottom": []]
   private(set) var ready = false
+  private var sending = false
+  private var pending = false
   init(emotes: EmoteStore) { self.emotes = emotes }
 
   func makeWebView() -> WKWebView {
@@ -37,6 +39,7 @@ import OSLog
   }
   private func loadDocument() {
     ready = false; sentCatalog = -1; sentManifest = -1
+    sending = false; pending = false
     guard let url = Bundle.main.url(forResource: "ChatRenderer", withExtension: "js"),
       let script = try? String(contentsOf: url, encoding: .utf8) else {
       webView?.loadHTMLString("Chat renderer could not be loaded.", baseURL: nil)
@@ -99,7 +102,18 @@ import OSLog
       """
     webView?.loadHTMLString(document, baseURL: URL(string: "https://chat.streamstiny.invalid"))
   }
-  func refresh() {}
+  final func refresh() {
+    guard ready else { return }
+    if sending { pending = true; return }
+    guard let payload = updatePayload() else { return }
+    sending = true
+    call("update", arguments: ["payload": payload]) { [weak self] in
+      guard let self else { return }
+      sending = false
+      if pending { pending = false; refresh() }
+    }
+  }
+  func updatePayload() -> [String: Any]? { nil }
   func reset() {}
   func handle(_ message: [String: Any]) {}
   func commonPayload(mode: String) -> [String: Any] {
@@ -201,8 +215,7 @@ struct ChatAssetView: UIViewRepresentable {
     lazy var favoriteMenu = UIEditMenuInteraction(delegate: self)
     private var favoriteName: String?
     init(_ parent: ChatAssetView) { self.parent = parent; super.init(emotes: parent.emotes) }
-    override func refresh() {
-      guard ready else { return }
+    override func updatePayload() -> [String: Any]? {
       var payload = commonPayload(mode: parent.mode)
       payload["favorites"] = Array(parent.favorites)
       payload["search"] = parent.search
@@ -214,7 +227,7 @@ struct ChatAssetView: UIViewRepresentable {
             + "<div class=\"description\">" + ChatHTML.escape(flair.description ?? "") + "</div></div></div>"
         }.joined()
       }
-      call("update", arguments: ["payload": payload])
+      return payload
     }
     override func handle(_ message: [String: Any]) {
       if message["action"] as? String == "menu", let name = message["name"] as? String, emotes.catalog[name] != nil {

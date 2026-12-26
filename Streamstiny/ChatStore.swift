@@ -106,11 +106,6 @@ import Observation
   func isWatchingSame(_ message: ChatMessage) -> Bool {
     ChatVisibility.watchingSame(message, users: users, selected: selectedSource)
   }
-  func isHighlighted(_ message: ChatMessage, rules: ChatTextRules? = nil) -> Bool {
-    ChatVisibility.highlightedAuthor(message, highlights: highlighted) || (rules ?? ChatPreferences.textRules).highlighted(message.text)
-      || (!UserDefaults.standard.bool(forKey: "disableMentionHighlight")
-        && identity.map { Self.mentions($0, in: message.text) } == true)
-  }
   private static var cachedMentionMatcher: ChatMentionMatcher?
   private static func mentionMatcher(_ nick: String) -> ChatMentionMatcher {
     if let cachedMentionMatcher, cachedMentionMatcher.nick == nick { return cachedMentionMatcher }
@@ -410,18 +405,23 @@ import Observation
       guard privateGeneration == version else { return }
       guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
       loadedHistory[nick.lowercased()] = offset + rows.count
-      let history = rows.reversed().map { row -> ChatMessage in
+      let formatter = ISO8601DateFormatter()
+      var history = [ChatMessage]()
+      var seen: Set<String> = []
+      for row in rows.reversed() {
         var payload: [String: Any] = ["nick": row["from"] as? String ?? nick, "data": row["message"] as? String ?? ""]
         if let number = row["timestamp"] as? Double { payload["timestamp"] = number }
-        else if let date = row["timestamp"] as? String, let parsed = ISO8601DateFormatter().date(from: date) {
+        else if let date = row["timestamp"] as? String, let parsed = formatter.date(from: date) {
           payload["timestamp"] = parsed.timeIntervalSince1970 * 1000
         }
         payload["messageid"] = row["messageId"] ?? row["messageid"] ?? row["id"]
-        return ChatMessage(payload: payload, whisper: true, recipient: nick)
+        let message = ChatMessage(payload: payload, whisper: true, recipient: nick)
+        if seen.insert(message.id).inserted { history.append(message) }
       }
-      let existing = conversations[nick.lowercased()] ?? []
-      var seen: Set<String> = []
-      conversations[nick.lowercased()] = Array((history + existing).filter { seen.insert($0.id).inserted }.suffix(1000))
+      let key = nick.lowercased()
+      for message in conversations[key] ?? [] where seen.insert(message.id).inserted { history.append(message) }
+      if history.count > 1000 { history.removeFirst(history.count - 1000) }
+      conversations[key] = history
     } catch { if privateGeneration == version { self.error = error.localizedDescription } }
   }
   func loadConversations(more: Bool = false) async {
@@ -472,10 +472,9 @@ import Observation
     let key = conversation.lowercased()
     conversationNames[key] = conversation
     conversationPreviews[key] = message.text
-    var items = conversations[key] ?? []
-    guard !items.contains(where: { $0.id == message.id }) else { return }
-    items.append(message)
-    conversations[key] = Array(items.suffix(1000))
+    guard conversations[key]?.contains(where: { $0.id == message.id }) != true else { return }
+    conversations[key, default: []].append(message)
+    if conversations[key]!.count > 1000 { conversations[key]!.removeFirst() }
     if incoming {
       lastWhisper = conversation
       if activeRecipient?.lowercased() != key { unreadWhispers[key, default: 0] += 1 }
@@ -599,9 +598,11 @@ import Observation
         system("\(target) died.", kind: "COMMAND", timestamp: timestamp)
       }
     case .names(let list):
+      let next = Dictionary(list.filter { !$0.nick.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+      guard users != next else { return }
       userRevision += 1
       liveUserRevision += 1
-      users = Dictionary(list.filter { !$0.nick.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+      users = next
       userRoster.replace(with: users)
     case .presence(let joined, let removed):
       for user in joined where !user.nick.isEmpty { remember(user) }

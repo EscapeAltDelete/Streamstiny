@@ -26,7 +26,11 @@ import ImageIO
   }
   func testNameFocusProfileAndSystemMessages() async throws {
     let chat = ChatStore()
-    chat.benchmarkConsume(.names([ChatUser(["nick": "Alice"]), ChatUser(["nick": "Bob"])]))
+    let names = [ChatUser(["nick": "Alice"]), ChatUser(["nick": "Bob"])]
+    chat.benchmarkConsume(.names(names))
+    let revision = chat.renderingRevision()
+    chat.benchmarkConsume(.names(names))
+    XCTAssertEqual(chat.renderingRevision(), revision)
     let messages = [
       ChatMessage(payload: ["nick": "Alice", "data": "Hello"]),
       ChatMessage(payload: ["nick": "Bob", "data": "@Alice, hi"]),
@@ -56,6 +60,14 @@ import ImageIO
         });
       """)
     XCTAssertTrue(valid)
+    chat.highlighted = ["bob"]
+    coordinator.refresh()
+    let highlighted: Bool = try await javascript(web, "return !!document.querySelector('[data-username=bob]').style.backgroundColor;")
+    XCTAssertTrue(highlighted)
+    chat.highlighted = []
+    coordinator.refresh()
+    let cleared: Bool = try await javascript(web, "return !document.querySelector('[data-username=bob]').style.backgroundColor;")
+    XCTAssertTrue(cleared)
     coordinator.handle(["id": messages[1].id, "action": "profile", "mention": "alice"])
     XCTAssertEqual(chat.requestedProfile?.nick, "Alice")
     coordinator.handle(["id": messages[1].id, "action": "profile"])
@@ -171,6 +183,20 @@ import ImageIO
     coordinator.refresh()
     try await check([])
     XCTAssertNotNil(chat.spotlights[key])
+  }
+  func testWhisperDeduplicationAndEviction() async {
+    let chat = ChatStore()
+    for id in 0...1000 {
+      let message = ChatMessage(payload: ["nick": "PrivateSender", "messageid": id, "data": "test"], whisper: true)
+      chat.benchmarkConsume(.message(message))
+      if id == 1000 { chat.benchmarkConsume(.message(message)) }
+    }
+    let items = chat.conversations["privatesender"]
+    XCTAssertEqual(items?.count, 1000)
+    XCTAssertEqual(items?.first?.messageID, 1)
+    XCTAssertEqual(items?.last?.messageID, 1000)
+    XCTAssertEqual(chat.unreadWhispers["privatesender"], 1001)
+    await chat.stop()
   }
   func testLiveMessageWindow() async throws {
     let chat = ChatStore()

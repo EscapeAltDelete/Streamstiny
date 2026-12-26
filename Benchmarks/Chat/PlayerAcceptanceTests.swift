@@ -76,6 +76,16 @@ import AVFoundation
 }
 
 @MainActor final class PlayerAcceptanceTests: XCTestCase {
+  func testFailedSwitchReleasesPreviousStream() async {
+    let playback = NativePlayback()
+    defer { playback.stop() }
+    await playback.load(StreamSource(provider: .direct, key: "https://127.0.0.1:1/live.m3u8"))
+    XCTAssertNotNil(playback.hls)
+    let invalid = StreamSource(provider: .direct, key: "https://[")
+    XCTAssertNil(invalid.pageURL)
+    await playback.load(invalid)
+    XCTAssertNil(playback.hls)
+  }
   func testAudioGraphWaitsForPCMAndReusesSource() throws {
     let output = AudioEnginePlayer()
     defer { output.pause() }

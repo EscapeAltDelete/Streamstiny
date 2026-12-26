@@ -92,7 +92,15 @@ struct ChatUserProfileView: View {
   @State private var fetched: ChatUser?
   @State private var failure: String?
   @State private var changedTag = false
+  @State private var pendingNote: String?
   @State private var badgeHeight: CGFloat = 44
+  private func saveNote(_ user: ChatUser) {
+    guard let note = pendingNote else { return }
+    pendingNote = nil
+    guard chat.tags[user.id] != note else { return }
+    changedTag = true
+    chat.tag(user.nick, text: note)
+  }
   var body: some View {
     let user = fetched ?? initial
     NavigationStack {
@@ -118,12 +126,18 @@ struct ChatUserProfileView: View {
         Section("Personal tag") {
           Picker("Color", selection: Binding(get: { chat.tagColors[user.id] ?? "none" }, set: { color in
             changedTag = true
-            chat.tag(user.nick, text: color == "none" ? nil : chat.tags[user.id] ?? "", color: color)
+            chat.tag(user.nick, text: color == "none" ? nil : pendingNote ?? chat.tags[user.id] ?? "", color: color)
+            pendingNote = nil
           })) {
             Text("None").tag("none")
             ForEach(ChatStore.tagColorNames, id: \.self) { Text($0.capitalized).tag($0) }
           }
-          TextField("Note", text: Binding(get: { chat.tags[user.id] ?? "" }, set: { changedTag = true; chat.tag(user.nick, text: $0) }))
+          TextField("Note", text: Binding(get: { pendingNote ?? chat.tags[user.id] ?? "" }, set: { pendingNote = $0 }))
+            .task(id: pendingNote) {
+              guard pendingNote != nil else { return }
+              do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+              saveNote(user)
+            }
         }
         Section("Actions") {
           Button { chat.requestedReply = user.nick; dismiss() } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
@@ -139,6 +153,7 @@ struct ChatUserProfileView: View {
       }.listStyle(.insetGrouped).navigationTitle("User profile").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .onDisappear {
+          saveNote(user)
           if changedTag, DestinyAccount.hasSession, chat.identity != nil, ChatPreferences.automaticSync {
             Task {
               do { try await ChatPreferences.save(from: chat) }

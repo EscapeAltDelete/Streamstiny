@@ -121,6 +121,15 @@ import UIKit
       playlistGateway?.stop()
       playlistGateway = nil
     }
+    // Reuse the engine on a successful switch, but never leave the old
+    // stream attached if resolving its replacement fails.
+    var installed = false
+    defer {
+      if !force, !installed, version == generation {
+        hls?.stop()
+        hls = nil
+      }
+    }
     do {
       let media = try await resolver.resolve(source)
       if verifyEnd, source.provider == .direct,
@@ -174,6 +183,7 @@ import UIKit
       let playbackURL = await gateway?.url(for: remoteURL) ?? remoteURL
       guard version == generation, !Task.isCancelled else { gateway?.stop(); return }
       installHLS(playbackURL, variant: variant)
+      installed = true
       playlistGateway?.stop()
       playlistGateway = gateway
       if commands.isEmpty { configureRemoteCommands() }
