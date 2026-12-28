@@ -10,7 +10,6 @@ import Observation
     didSet { if menuPresented { show() } else { arm() } }
   }
   private var timer: Task<Void, Never>?
-  private let timeout: Duration = .seconds(3)
 
   func tap(count: Int, doubleTapEnabled: Bool = true, toggleChat: () -> Void) {
     // The player surface has already disambiguated the gesture. A double tap must never
@@ -34,9 +33,8 @@ import Observation
   private func arm() {
     cancel()
     guard visible, !settingsPresented, !menuPresented else { return }
-    let timeout = timeout
     timer = Task { [weak self] in
-      do { try await Task.sleep(for: timeout) } catch { return }
+      do { try await Task.sleep(for: .seconds(3)) } catch { return }
       guard !Task.isCancelled else { return }
       self?.visible = false
       self?.timer = nil

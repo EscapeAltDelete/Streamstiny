@@ -81,7 +81,7 @@ const execFile = promisify(require('node:child_process').execFile);
     assert.equal(await page.evaluate(() => ChatRenderer.metrics().pickerBuilds), builds, 'Image completion must not rebuild the picker');
     const searchTimes = [];
     for (const query of ['pepe', 'LISTEN', 'no-matching-emote-92834', '']) {
-      const elapsed = await page.evaluate(query => { const start = performance.now(); ChatRenderer.setSearch(query); return performance.now() - start; }, query);
+      const elapsed = await page.evaluate(search => { const start = performance.now(); ChatRenderer.update({ search }); return performance.now() - start; }, query);
       searchTimes.push(elapsed);
       if (query === 'LISTEN') assert(await page.locator('.emote-item:not([hidden])').count() > 0);
       if (query.startsWith('no-matching')) assert.equal(await page.locator('.emote-item:not([hidden])').count(), 0);
@@ -164,7 +164,8 @@ const execFile = promisify(require('node:child_process').execFile);
       sequences.push({ time, actual });
       await page.screenshot({ path: path.join(output, `PepoPunch-${time}.png`) });
     }
-    assert.notEqual(sequences[0].actual[0].position, sequences[1].actual[0].position, 'PepoPunch must advance in stepped frames');
+    assert(sequences.some(({ actual }) => actual[0].transform !== sequences[0].actual[0].transform),
+      'PepoPunch must move during its jump animation');
     await oracle.close();
     // Animated PNG/GIF must actually change pixels, not merely return HTTP 200.
     const animationHashes = {};

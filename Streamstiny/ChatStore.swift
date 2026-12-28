@@ -124,14 +124,12 @@ import Observation
   private var pending: [ChatMessage] = []
   private var worker: Task<Void, Never>?
   private var publisher: Task<Void, Never>?
-  private var active = false
   private var stopping = false
   private var desiredActive = false
 
   func start() {
     desiredActive = true
-    guard !active, !stopping else { return }
-    active = true
+    guard worker == nil, !stopping else { return }
     retryAllowed = true
     scheduleEvents()
     worker = Task { [weak self] in
@@ -148,6 +146,7 @@ import Observation
         self?.subOnly = 0
         self?.pendingWhispers.removeAll()
         if self?.refreshSessionStatus() == true { _ = try? await DestinyAccount.request("/api/chat/me") }
+        guard !Task.isCancelled else { break }
         await connection.connect()
         let opened = Date()
         do {
@@ -197,7 +196,6 @@ import Observation
     identity = nil
     account = nil
     pendingWhispers.removeAll()
-    active = false
     stopping = false
     if desiredActive { start() }
   }
@@ -534,7 +532,7 @@ import Observation
           ChatPreferences.notify(message)
         } else if !message.whisper, let identity, UserDefaults.standard.bool(forKey: "notifyChatMentions"),
           message.nick.caseInsensitiveCompare(identity) != .orderedSame,
-          Self.mentions(identity, in: message.text) || ChatPreferences.highlighted(message.text) {
+          Self.mentions(identity, in: message.text) || ChatPreferences.textRules.highlighted(message.text) {
           ChatPreferences.notify(message)
         }
       }

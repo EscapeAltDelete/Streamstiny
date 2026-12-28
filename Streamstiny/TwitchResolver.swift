@@ -26,14 +26,15 @@ actor TwitchResolver {
     var credentials = await TwitchAccount.shared.credentials()
     var renewedIntegrity = false
     var discardedSession = false
-    for _ in 0..<3 {
+    // Each recovery can run only once, in either order.
+    while true {
       try Task.checkCancellation()
       do {
         return try await resolve(source, credentials: credentials)
       } catch TwitchFailure.signIn {
-        guard credentials.token != nil, !discardedSession else { throw TwitchFailure.signIn }
+        guard let token = credentials.token, !discardedSession else { throw TwitchFailure.signIn }
         discardedSession = true
-        await TwitchAccount.shared.invalidate(credentials.token)
+        await TwitchAccount.shared.signOut(expiredToken: token)
         credentials = await TwitchAccount.shared.credentials()
       } catch TwitchFailure.integrity {
         // Browser work is only attempted when the normal native request requires it.
@@ -43,7 +44,6 @@ actor TwitchResolver {
         credentials = proof
       }
     }
-    throw PlaybackFailure.unavailable
   }
 
   func alternative(_ source: StreamSource, playerType: String) async throws -> PlaybackMedia {
@@ -64,13 +64,12 @@ actor TwitchResolver {
     if let authorization = token["authorization"] as? [String: Any],
       authorization["forbidden"] as? Bool == true { throw PlaybackFailure.restricted }
     var address = URLComponents(string: "https://usher.ttvnw.net/api/v2/channel/hls/\(key).m3u8")!
-    let codecs = Self.supportedCodecs
     address.queryItems = [
       .init(name: "sig", value: signature), .init(name: "token", value: value),
       .init(name: "allow_source", value: "true"),
       .init(name: "fast_bread", value: HLSLowLatency.enabled(for: .twitch) ? "true" : "false"),
       .init(name: "multigroup_video", value: "true"),
-      .init(name: "supported_codecs", value: codecs.joined(separator: ",")),
+      .init(name: "supported_codecs", value: Self.hevc ? "h264,h265" : "h264"),
       .init(name: "reassignments_supported", value: "true"),
       .init(name: "platform", value: "web"), .init(name: "player_backend", value: "mediaplayer"),
       .init(name: "playlist_include_framerate", value: "true"),
@@ -81,7 +80,7 @@ actor TwitchResolver {
     request.allHTTPHeaderFields = Self.mediaHeaders
     let (bytes, response) = try await session.data(for: request)
     try Task.checkCancellation()
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard let status = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
     if status == 404 { throw PlaybackFailure.offline }
     if status == 401 || status == 403 { throw PlaybackFailure.restricted }
     guard status == 200 else { throw PlaybackFailure.http(status) }
@@ -106,7 +105,7 @@ actor TwitchResolver {
     if let integrity = credentials.integrity { request.setValue(integrity, forHTTPHeaderField: "Client-Integrity") }
     let (bytes, response) = try await session.data(for: request)
     try Task.checkCancellation()
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard let status = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
     if status == 401 { throw TwitchFailure.signIn }
     if status == 403 { throw TwitchFailure.integrity }
     guard status == 200 else { throw PlaybackFailure.http(status) }
@@ -125,9 +124,6 @@ actor TwitchResolver {
   }
 
   private static let hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-  private static var supportedCodecs: [String] {
-    hevc ? ["h264", "h265"] : ["h264"]
-  }
   private static func supports(_ codecs: String) -> Bool {
     !codecs.split(separator: ",").contains { codec in
       let name = codec.trimmingCharacters(in: .whitespaces).lowercased()

@@ -133,7 +133,7 @@ import UIKit
     do {
       let media = try await resolver.resolve(source)
       if verifyEnd, source.provider == .direct,
-        try await resolver.ended(at: media.url, headers: media.headers) {
+        try await resolver.ended(at: media.url) {
         guard version == generation, !Task.isCancelled else { return }
         streamEnded(); return
       }
@@ -335,7 +335,6 @@ import UIKit
         failures = 0
         stall?.cancel()
         stall = nil
-        guard generation == version, selectionVersion == change, !Task.isCancelled else { return }
         if wantsPlayback { hls?.play() }
       } catch {
         guard generation == version, selectionVersion == change, !Task.isCancelled else { return }

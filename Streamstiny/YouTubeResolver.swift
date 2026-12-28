@@ -58,9 +58,9 @@ actor YouTubeResolver {
 
   private let session: URLSession
   private let decoder = JSONDecoder()
-  private static let playerAssignment = try? NSRegularExpression(
+  private static let playerAssignment = try! NSRegularExpression(
     pattern: #"(?:ytInitialPlayerResponse\s*=|window\s*\[\s*["']ytInitialPlayerResponse["']\s*\]\s*=)\s*(\{)"#)
-  private static let signatureTimestamp = try? NSRegularExpression(
+  private static let signatureTimestamp = try! NSRegularExpression(
     pattern: #"signatureTimestamp\s*[:=]\s*(\d{5,6})"#)
   private var bootstrap: Bootstrap?
   private var scriptTimestamp: (url: URL, value: Int)?
@@ -77,35 +77,25 @@ actor YouTubeResolver {
 
   func resolve(_ source: StreamSource) async throws -> PlaybackMedia {
     guard let pageURL = source.pageURL else { throw SourceError.invalid }
-    var videoID = source.key
-    var pageResponse: PlayerResponse?
-    let reusedBootstrap = !source.isYouTubeChannel
-      && bootstrap.map { Date().timeIntervalSince($0.created) < 1800 } == true
-
-    if !reusedBootstrap {
-      let page = try await loadPage(pageURL)
-      pageResponse = page.player
-      if source.isYouTubeChannel {
-        guard let identifier = page.player?.videoDetails?.videoId else {
-          if let status = page.player?.playabilityStatus { throw failure(status) }
-          throw PlaybackFailure.offline
-        }
-        videoID = identifier
+    // A cached session can expire early. Retry once with a fresh page.
+    if !source.isYouTubeChannel, let cached = bootstrap, Date().timeIntervalSince(cached.created) < 1800 {
+      do {
+        return try await resolve(videoID: source.key, bootstrap: cached, page: nil)
+      } catch {
+        try Task.checkCancellation()
       }
-      bootstrap = page.bootstrap
     }
-    guard let context = bootstrap else { throw PlaybackFailure.unavailable }
-
-    // A cached session can expire before its normal TTL. Re-bootstrap once on failure.
-    do {
-      return try await resolve(videoID: videoID, bootstrap: context, page: pageResponse)
-    } catch {
-      try Task.checkCancellation()
-      guard reusedBootstrap else { throw error }
-      let page = try await loadPage(pageURL)
-      bootstrap = page.bootstrap
-      return try await resolve(videoID: videoID, bootstrap: page.bootstrap, page: page.player)
+    let page = try await loadPage(pageURL)
+    var videoID = source.key
+    if source.isYouTubeChannel {
+      guard let identifier = page.player?.videoDetails?.videoId else {
+        if let status = page.player?.playabilityStatus { throw failure(status) }
+        throw PlaybackFailure.offline
+      }
+      videoID = identifier
     }
+    bootstrap = page.bootstrap
+    return try await resolve(videoID: videoID, bootstrap: page.bootstrap, page: page.player)
   }
 
   private func resolve(videoID: String, bootstrap: Bootstrap, page: PlayerResponse?)
@@ -175,8 +165,7 @@ actor YouTubeResolver {
 
   private func pagePlayer(in html: String) -> PlayerResponse? {
     // The name also appears in script strings before the actual JSON assignment.
-    guard let regex = Self.playerAssignment else { return nil }
-    for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+    for match in Self.playerAssignment.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
       guard let range = Range(match.range(at: 1), in: html),
         let data = PlaybackResolver.jsonData(in: html, from: range.lowerBound),
         let player = try? decoder.decode(PlayerResponse.self, from: data),
@@ -231,13 +220,7 @@ actor YouTubeResolver {
       request.setValue(Client.vision.userAgent, forHTTPHeaderField: "User-Agent")
     }
     request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
-    let (data, response) = try await session.data(for: request)
-    try Task.checkCancellation()
-    guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
-      throw PlaybackFailure.http((response as? HTTPURLResponse)?.statusCode ?? 0)
-    }
-    guard data.count <= 8 * 1024 * 1024 else { throw PlaybackFailure.unavailable }
-    return data
+    return try await session.playbackData(for: request)
   }
 
   nonisolated private func failure(_ status: PlayerResponse.Status) -> Error {
@@ -256,8 +239,7 @@ actor YouTubeResolver {
   }
 
   private static func timestamp(in script: String) -> Int? {
-    guard let regex = signatureTimestamp,
-      let match = regex.firstMatch(in: script, range: NSRange(script.startIndex..., in: script)),
+    guard let match = signatureTimestamp.firstMatch(in: script, range: NSRange(script.startIndex..., in: script)),
       let range = Range(match.range(at: 1), in: script)
     else { return nil }
     return Int(script[range])

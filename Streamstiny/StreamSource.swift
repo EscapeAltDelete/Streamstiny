@@ -76,13 +76,12 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
     let input = trimmed.hasPrefix("#") ? "https://www.destiny.gg/bigscreen" + trimmed : trimmed
     var chosen = provider
     var key = input
-    if let url = URL(string: input), url.scheme != nil {
+    let inputURL = URL(string: input)
+    if let url = inputURL, url.scheme != nil {
       guard url.scheme == "https", url.user == nil, url.password == nil else {
         throw SourceError.invalid
       }
       let host = url.host?.lowercased() ?? ""
-      let path = url.path.split(separator: "/").map(String.init)
-      let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
       if ["www.destiny.gg", "destiny.gg"].contains(host), let fragment = url.fragment {
         let parts = fragment.split(separator: "/", maxSplits: 1).map(String.init)
         guard parts.count == 2, let platform = Provider.platform(parts[0]) else {
@@ -91,12 +90,11 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
         key = parts[1].components(separatedBy: "?")[0].trimmingCharacters(
           in: CharacterSet(charactersIn: "/"))
         chosen = platform
-      } else if chosen == .direct
-        || url.pathExtension.lowercased() == "m3u8"
-      {
+      } else if chosen == .direct || url.pathExtension.lowercased() == "m3u8" {
         chosen = .direct
-        key = input
       } else {
+        let path = url.path.split(separator: "/").map(String.init)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         switch host {
         case "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be":
           chosen = .youtube
@@ -148,14 +146,14 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
     }
     guard let chosen else { throw SourceError.invalid }
     if chosen == .direct {
-      guard let url = URL(string: key), url.scheme == "https", url.host != nil,
+      guard let url = key == input ? inputURL : URL(string: key),
+        url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
         url.pathExtension.lowercased() == "m3u8"
       else { throw SourceError.invalid }
     } else {
       let segments = key.split(separator: "/", omittingEmptySubsequences: false)
-      let expected = chosen == .facebook ? segments.count : 1
       let youtubeHandle = chosen == .youtube && key.hasPrefix("@")
-      guard !key.isEmpty, key.count <= 150, segments.count == expected,
+      guard !key.isEmpty, key.count <= 150, chosen == .facebook || segments.count == 1,
         segments.allSatisfy({
           !$0.isEmpty
             && (youtubeHandle ? $0.dropFirst() : $0[...]).allSatisfy {

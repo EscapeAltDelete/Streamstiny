@@ -44,15 +44,16 @@ struct ContentView: View {
         || (horizontalSizeClass == .regular && geometry.size.width > geometry.size.height)
       let chatVisible = !landscape || showChat
       let overlay = landscape && chatOverlay
+      let sideBySide = landscape && showChat && !overlay
       let layout =
         overlay
-        ? AnyLayout(ZStackLayout(alignment: landscape ? (chatOnLeft ? .leading : .trailing) : .bottom))
+        ? AnyLayout(ZStackLayout(alignment: chatOnLeft ? .leading : .trailing))
         : landscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
       let chatExtent = ChatSize.extent(
         size: geometry.size,
         fraction: chatFraction, landscape: landscape)
       layout {
-        if landscape && chatVisible && !overlay && chatOnLeft {
+        if sideBySide && chatOnLeft {
           chatPanel.frame(width: chatExtent).frame(maxHeight: .infinity)
         }
         PlayerView(
@@ -62,12 +63,11 @@ struct ContentView: View {
           addStream: { sources = true }
         ) { showChat.toggle() }
         .frame(
-          width: landscape && chatVisible && !overlay ? geometry.size.width - chatExtent : nil,
-          height: !landscape && chatVisible && !overlay
-            ? geometry.size.height - chatExtent : nil
+          width: sideBySide ? geometry.size.width - chatExtent : nil,
+          height: landscape ? nil : geometry.size.height - chatExtent
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        if chatVisible && !(landscape && !overlay && chatOnLeft) {
+        if chatVisible && !(sideBySide && chatOnLeft) {
           chatPanel
             .frame(width: landscape ? chatExtent : nil, height: landscape ? nil : chatExtent)
             .frame(maxWidth: landscape ? nil : .infinity, maxHeight: landscape ? .infinity : nil)
@@ -93,35 +93,20 @@ struct ContentView: View {
     }
     .task {
       mounted = true
-      emotes.resume()
-      chat.start()
       chat.selectedSource = library.selected
-      library.start()
+      guard scenePhase != .background else { return }
+      startChat()
       await emotes.load()
     }
     .onDisappear {
       mounted = false
-      emotes.releaseMemory(suspend: true)
-      Task {
-        guard !mounted else { return }
-        async let chatStop: Void = chat.stop()
-        async let directoryStop: Void = library.stop()
-        _ = await (chatStop, directoryStop)
-      }
+      suspendChat()
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background {
-        emotes.releaseMemory(suspend: true)
-        Task {
-          guard scenePhase == .background else { return }
-          async let chatStop: Void = chat.stop()
-          async let directoryStop: Void = library.stop()
-          _ = await (chatStop, directoryStop)
-        }
-      } else if phase == .active {
-        emotes.resume()
-        chat.start()
-        library.start()
+        suspendChat()
+      } else if phase == .active, mounted {
+        startChat()
         Task { await emotes.load() }
       }
     }
@@ -159,6 +144,22 @@ struct ContentView: View {
     .background(.black)
     .statusBarHidden(true)
     .persistentSystemOverlays(controls.visible ? .visible : .hidden)
+  }
+
+  private func startChat() {
+    emotes.resume()
+    chat.start()
+    library.start()
+  }
+
+  private func suspendChat() {
+    emotes.releaseMemory(suspend: true)
+    Task {
+      guard !mounted || scenePhase == .background else { return }
+      async let chatStop: Void = chat.stop()
+      async let directoryStop: Void = library.stop()
+      _ = await (chatStop, directoryStop)
+    }
   }
 
   private var chatPanel: some View {
@@ -268,7 +269,7 @@ struct ContentView: View {
             .accessibilityLabel("Recall next message or clear").keyboardShortcut(.downArrow, modifiers: .control)
         }
       }
-      if UserDefaults.standard.object(forKey: "chatAutocomplete") as? Bool ?? true {
+      if ChatPreferences.autocomplete {
         ChatCompletionBar(draft: $draft, users: chat.users, emotes: emotes, account: chat.account,
           whisper: chat.activeRecipient != nil, ignored: chat.ignored)
       }

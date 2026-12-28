@@ -63,6 +63,6 @@ enum ChatHTML {
   static func flair(_ flair: ChatFlair) -> String {
     guard !flair.hidden, let url = flair.image?.first?.url,
       let resource = ChatAssetConfiguration.proxied(url) else { return "" }
-    return "<i data-flair=\"\(escape(flair.name))\" class=\"flair \(escape(flair.name)) not-visible\" title=\"\(escape(flair.label))\" aria-label=\"\(escape(flair.label))\" data-resource=\"\(escape(resource.absoluteString))\"></i> "
+    return "<i class=\"flair \(escape(flair.name)) not-visible\" title=\"\(escape(flair.label))\" aria-label=\"\(escape(flair.label))\" data-resource=\"\(escape(resource.absoluteString))\"></i> "
   }
 }

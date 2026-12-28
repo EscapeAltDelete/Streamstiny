@@ -30,8 +30,18 @@ enum PlaybackFailure: LocalizedError {
   }
 }
 
-// Only media returned by public viewer interfaces is used. No signature deciphering,
-// DRM removal, credential sharing, or ad-manifest rewriting.
+extension URLSession {
+  func playbackData(for request: URLRequest) async throws -> Data {
+    let (data, response) = try await self.data(for: request)
+    try Task.checkCancellation()
+    guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+    guard response.statusCode == 200 else { throw PlaybackFailure.http(response.statusCode) }
+    guard data.count <= 8 * 1024 * 1024 else { throw PlaybackFailure.unavailable }
+    return data
+  }
+}
+
+// Only media returned by public viewer interfaces is used.
 actor PlaybackResolver {
   static let userAgent =
     "Streamstiny/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")"
@@ -54,11 +64,9 @@ actor PlaybackResolver {
 
   // Decoder EOF is not stream termination. Only a valid media playlist can
   // confirm ENDLIST; HTTP failures and malformed responses remain retryable.
-  func ended(at url: URL, headers: [String: String] = [:]) async throws -> Bool {
+  func ended(at url: URL) async throws -> Bool {
     func playlist(_ url: URL) async throws -> (String, URL) {
-      var request = URLRequest(url: url)
-      request.allHTTPHeaderFields = headers
-      let (data, response) = try await session.data(for: request)
+      let (data, response) = try await session.data(from: url)
       try Task.checkCancellation()
       guard let response = response as? HTTPURLResponse else { throw PlaybackFailure.unavailable }
       guard response.statusCode == 200 else { throw PlaybackFailure.http(response.statusCode) }
@@ -67,11 +75,12 @@ actor PlaybackResolver {
       guard text.hasPrefix("#EXTM3U") else { throw PlaybackFailure.unavailable }
       return (text, response.url ?? url)
     }
-    var (text, base) = try await playlist(url)
-    if text.contains("#EXT-X-STREAM-INF:") {
-      guard let variant = HLSPlaylist.variants(text, base: base).first else { throw PlaybackFailure.unavailable }
-      (text, base) = try await playlist(variant.url)
-    }
+    let (initial, base) = try await playlist(url)
+    let text: String
+    if initial.contains("#EXT-X-STREAM-INF:") {
+      guard let variant = HLSPlaylist.variants(initial, base: base).first else { throw PlaybackFailure.unavailable }
+      text = try await playlist(variant.url).0
+    } else { text = initial }
     guard text.contains("#EXTINF:") else { throw PlaybackFailure.unavailable }
     return text.components(separatedBy: .newlines).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "#EXT-X-ENDLIST" }
   }
@@ -104,7 +113,7 @@ actor PlaybackResolver {
       let line = text.components(separatedBy: .newlines).last(where: {
         !$0.isEmpty && !$0.hasPrefix("#")
       }),
-      let segment = URL(string: line, relativeTo: response.url ?? url)?.absoluteURL,
+      let segment = URL(string: line, relativeTo: response.url)?.absoluteURL,
       segment.scheme == "https", segment.host == url.host
     else {
       throw PlaybackFailure.unavailable
@@ -218,12 +227,7 @@ actor PlaybackResolver {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
     for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-    let (data, response) = try await session.data(for: request)
-    guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
-      throw PlaybackFailure.http((response as? HTTPURLResponse)?.statusCode ?? 0)
-    }
-    guard data.count <= 8 * 1024 * 1024 else { throw PlaybackFailure.unavailable }
-    return data
+    return try await session.playbackData(for: request)
   }
 
   static func rumbleURL(_ json: [String: Any]) -> String? {

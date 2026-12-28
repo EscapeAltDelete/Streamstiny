@@ -14,7 +14,8 @@ struct TwitchAdPlaylist: Sendable {
   let header: [String]
   let segments: [Segment]
   let trailer: [String]
-  let hasAds: Bool
+  private let lastAdIndex: Int?
+  var hasAds: Bool { lastAdIndex != nil }
   static func adTag(_ line: String) -> Bool {
     if line.hasPrefix("#EXT-X-CUE-OUT") { return true }
     guard line.hasPrefix("#EXT-X-DATERANGE:") else { return false }
@@ -88,17 +89,17 @@ struct TwitchAdPlaylist: Sendable {
         lines: segment.lines, map: segment.map, encrypted: segment.encrypted, isAd: segment.isAd || rangedAd)
     }
     self.header = header; trailer = pending
-    hasAds = self.segments.contains(where: { $0.isAd })
+    lastAdIndex = self.segments.lastIndex(where: { $0.isAd })
   }
   // Only take the contiguous live tail, never splice around an ad in the middle.
   var cleanSuffix: TwitchAdPlaylist? {
-    guard let lastAd = segments.lastIndex(where: { $0.isAd }) else { return self }
+    guard let lastAd = lastAdIndex else { return self }
     let tail = Array(segments.dropFirst(lastAd + 1))
     guard !tail.isEmpty else { return nil }
-    return TwitchAdPlaylist(header: header, segments: tail, trailer: trailer, hasAds: false)
+    return TwitchAdPlaylist(header: header, cleanSegments: tail, trailer: trailer)
   }
-  private init(header: [String], segments: [Segment], trailer: [String], hasAds: Bool) {
-    self.header = header; self.segments = segments; self.trailer = trailer; self.hasAds = hasAds
+  private init(header: [String], cleanSegments: [Segment], trailer: [String]) {
+    self.header = header; segments = cleanSegments; self.trailer = trailer; lastAdIndex = nil
   }
 }
 
@@ -119,25 +120,26 @@ struct TwitchAdTimeline {
   private var lastEnd: Date?
   private var discontinuities = 0
   private var targetDuration = 1
-  private var lastOutput: String?
+  private var lastOutput = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
   private(set) var waiting = false
-  var usingBackup: Bool { currentOrigin != nil && currentOrigin != "primary" }
 
   mutating func render(_ primary: TwitchAdPlaylist, backup: TwitchAdPlaylist?, origin: String) -> String {
-    let cleanBackup = backup?.cleanSuffix.flatMap { playlist -> TwitchAdPlaylist? in
-      guard !playlist.segments.contains(where: { $0.encrypted }),
-        !primary.segments.contains(where: { $0.encrypted }),
-        (playlist.segments.first?.map == nil) == (primary.segments.first?.map == nil)
-      else { return nil }
-      return playlist
+    let selected: TwitchAdPlaylist
+    let selectedOrigin: String
+    if primary.hasAds, let clean = backup?.cleanSuffix,
+      !clean.segments.contains(where: { $0.encrypted }),
+      !primary.segments.contains(where: { $0.encrypted }),
+      (clean.segments.first?.map == nil) == (primary.segments.first?.map == nil) {
+      selected = clean
+      selectedOrigin = origin
+    } else if let clean = primary.cleanSuffix {
+      selected = clean
+      selectedOrigin = "primary"
+    } else {
+      waiting = true
+      return lastOutput
     }
-    let cleanPrimary = primary.cleanSuffix
-    waiting = primary.hasAds && cleanBackup == nil && cleanPrimary == nil
-    if waiting {
-      return lastOutput ?? "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
-    }
-    let selected = primary.hasAds ? cleanBackup ?? cleanPrimary ?? primary : primary
-    let selectedOrigin = primary.hasAds && cleanBackup != nil ? origin : "primary"
+    waiting = false
     let switching = currentOrigin != nil && currentOrigin != selectedOrigin
     let reset = currentOrigin == selectedOrigin && selected.segments.last!.sequence < upstreamSequence
     let boundary = switching || reset
@@ -157,6 +159,8 @@ struct TwitchAdTimeline {
     if boundary && (lastEnd == nil || additions.contains(where: { $0.start == nil })) {
       additions = Array(additions.suffix(2))
     }
+    // A stale backup must not replace the last usable manifest with an empty one.
+    guard !additions.isEmpty else { return lastOutput }
     for (index, segment) in additions.enumerated() {
       let skippedMedia = currentOrigin == selectedOrigin && segment.sequence > upstreamSequence + 1
       let switchBoundary = (boundary && index == 0) || skippedMedia
@@ -170,11 +174,9 @@ struct TwitchAdTimeline {
       currentOrigin = selectedOrigin
       targetDuration = max(targetDuration, Int(ceil(segment.duration)))
     }
-    // A stale backup must not replace the last usable manifest with an empty one.
-    if additions.isEmpty, let lastOutput { return lastOutput }
     let window = max(3, selected.segments.count)
     if entries.count > window { entries.removeFirst(entries.count - window) }
-    guard let first = entries.first else { return lastOutput ?? "#EXTM3U\n" }
+    let first = entries[0]
     var lines = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:\(targetDuration)",
       "#EXT-X-MEDIA-SEQUENCE:\(first.sequence)",
       "#EXT-X-DISCONTINUITY-SEQUENCE:\(first.discontinuitiesBefore)"]
@@ -189,9 +191,8 @@ struct TwitchAdTimeline {
     }
     // This gateway serves complete segments only, never speculative media hints.
     lines += selected.trailer.filter { $0 == "#EXT-X-ENDLIST" }
-    let output = lines.joined(separator: "\n") + "\n"
-    lastOutput = output
-    return output
+    lastOutput = lines.joined(separator: "\n") + "\n"
+    return lastOutput
   }
 }
 

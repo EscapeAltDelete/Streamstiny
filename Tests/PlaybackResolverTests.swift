@@ -10,7 +10,7 @@ struct TwitchCredentials: Sendable {
 @MainActor final class TwitchAccount {
   static let shared = TwitchAccount()
   func credentials() -> TwitchCredentials { TwitchCredentials() }
-  func invalidate(_ token: String?) async {}
+  func signOut(expiredToken: String) async {}
   func refreshIntegrity() async -> TwitchCredentials? { nil }
 }
 
@@ -194,7 +194,6 @@ enum PlaybackResolverTests {
     precondition(PlaybackProtocol.count == 1)
 
     let twitch = #"{"data":{"streamPlaybackAccessToken":{"value":"{}","signature":"fixture"}}}"#
-    PlaybackProtocol.prepare(["gql.twitch.tv/gql": (200, twitch), "usher.ttvnw.net/api/v2/channel/hls/channel.m3u8": (200, master)])
     let previous = UserDefaults.standard.object(forKey: HLSLowLatency.preferenceKey)
     defer { UserDefaults.standard.set(previous, forKey: HLSLowLatency.preferenceKey) }
     for enabled in [false, true] {
@@ -360,6 +359,12 @@ enum PlaybackResolverTests {
     PlaybackProtocol.prepare(["www.youtube.com/youtubei/v1/player:101": (403, ""), "www.youtube.com/youtubei/v1/player:3": (200, player), "manifest.googlevideo.com/master.m3u8": (200, master)])
     let fallback = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
     precondition(fallback.variants?.count == 1, "One failed client must not hide the other client's media")
+    PlaybackProtocol.prepare(["www.youtube.com/youtubei/v1/player": (403, ""),
+      "www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + player),
+      "manifest.googlevideo.com/master.m3u8": (200, master)])
+    let refreshed = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
+    precondition(refreshed.variants?.count == 1 && PlaybackProtocol.count == 4,
+      "After both cached clients fail, refresh the watch page once and use its live manifest")
 
     // Cancellation may finish URLProtocol callbacks after the task returns; test it last.
     PlaybackProtocol.prepare(["video.example/master.m3u8": (200, master)])

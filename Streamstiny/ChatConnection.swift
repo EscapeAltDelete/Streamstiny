@@ -20,9 +20,7 @@ actor DestinySocket {
     var request = URLRequest(url: url)
     request.httpShouldHandleCookies = false
     request.setValue("https://www.destiny.gg", forHTTPHeaderField: "Origin")
-    if url.host == "chat.destiny.gg" {
-      request.setValue(DestinyAccount.header(for: url), forHTTPHeaderField: "Cookie")
-    }
+    request.setValue(DestinyAccount.chatCookieHeader(for: url), forHTTPHeaderField: "Cookie")
     let task = session.webSocketTask(with: request)
     socket = task
     task.resume()
@@ -41,13 +39,11 @@ actor DestinySocket {
   private func receiveText() async throws -> String {
     guard let socket else { throw ChatInputError.disconnected }
     let message = try await socket.receive()
-    let text: String
     switch message {
-    case .string(let value): text = value
-    case .data(let value): text = String(decoding: value, as: UTF8.self)
-    @unknown default: return ""
+    case .string(let value): return value
+    case .data(let value): return String(decoding: value, as: UTF8.self)
+    @unknown default: throw URLError(.cannotDecodeContentData)
     }
-    return text
   }
 
   func send(_ frame: String) async throws {

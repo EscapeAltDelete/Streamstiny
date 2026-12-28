@@ -12,17 +12,10 @@ enum DestinyAccount {
       let records = try? JSONDecoder().decode([SavedCookie].self, from: data) else { return [] }
     return records.compactMap { $0.cookie }
   }
-  static func header(for url: URL) -> String? {
-    guard url.scheme == "https" || url.scheme == "wss",
-      let host = url.host, ["www.destiny.gg", "destiny.gg", "chat.destiny.gg"].contains(host)
-    else { return nil }
-    let eligible = cookies(from: TokenStore.read(service: service)).filter { cookie in
-      // The chat server authenticates the same website sid, although the
-      // website issues it for www.destiny.gg rather than its chat subdomain.
-      if host == "chat.destiny.gg" { return cookie.name == "sid" }
-      let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-      return host == domain || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))
-    }
+  static func chatCookieHeader(for url: URL) -> String? {
+    // The chat socket uses the website sid, never the remember-me cookie.
+    guard url.scheme == "wss", url.host == "chat.destiny.gg" else { return nil }
+    let eligible = cookies(from: TokenStore.read(service: service)).filter { $0.name == "sid" }
     return eligible.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: eligible)["Cookie"]
   }
   static func save(_ incoming: [HTTPCookie]) throws {
@@ -45,7 +38,7 @@ enum DestinyAccount {
     UserDefaults.standard.removeObject(forKey: "destinyLogin")
   }
   static func request(_ path: String, method: String = "GET", body: Data? = nil) async throws -> Data {
-    guard path.hasPrefix("/api/"), !path.hasPrefix("//"),
+    guard path.hasPrefix("/api/"),
       let url = URL(string: "https://www.destiny.gg" + path), url.host == "www.destiny.gg"
     else { throw SourceError.invalid }
     let config = URLSessionConfiguration.ephemeral
@@ -138,11 +131,11 @@ struct DestinyLoginView: View {
         if (!response.ok) return null;
         return await response.json();
         """, arguments: [:], in: nil, contentWorld: .page)
-      guard let payload = value as? [String: Any], !ChatUser(payload).nick.isEmpty else {
-        throw ChatInputError.loginRequired
-      }
+      guard let payload = value as? [String: Any] else { throw ChatInputError.loginRequired }
+      let nick = ChatUser(payload).nick
+      guard !nick.isEmpty else { throw ChatInputError.loginRequired }
       try DestinyAccount.save(await browser.configuration.websiteDataStore.httpCookieStore.allCookies())
-      UserDefaults.standard.set(ChatUser(payload).nick, forKey: "destinyLogin")
+      UserDefaults.standard.set(nick, forKey: "destinyLogin")
       await chat.restart()
       dismiss()
     } catch { if !automatic { self.error = error.localizedDescription } }

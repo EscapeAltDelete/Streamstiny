@@ -22,11 +22,17 @@ import Foundation
       ("https://vimeo.com/123", .vimeo, "123"),
       ("https://facebook.com/channel/live", .facebook, "channel/live"),
       ("https://video.example/live.m3u8", .direct, "https://video.example/live.m3u8"),
+      ("#direct/https://video.example/live.m3u8", .direct, "https://video.example/live.m3u8"),
     ] {
       let source = try StreamSource.parse(input)
       precondition(source.provider == provider && source.key == key)
       let decoded = try JSONDecoder().decode(StreamSource.self, from: JSONEncoder().encode(source))
       precondition(decoded == source)
+    }
+    for input in ["https:///live.m3u8", "https://name@video.example/live.m3u8",
+      "#direct/https://name@video.example/live.m3u8"] {
+      do { _ = try StreamSource.parse(input); preconditionFailure("Direct video URLs require a host without credentials") }
+      catch SourceError.invalid {}
     }
     let linkers = try StreamSource.parse("ozma", provider: .linkers)
     precondition(linkers.id == "linkers:ozma" && linkers.matches(StreamSource(provider: .linkers, key: "Ozma")))

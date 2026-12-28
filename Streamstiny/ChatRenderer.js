@@ -30,18 +30,17 @@
   const failedResources = new Set();
   const decoded = new Map(), resourceVersions = new Map();
   let manifest = [], manifestVersion = 0, favorites = new Set(), account = {}, mode = 'chat';
-  let search = '', pickerFilter = '', pickerSignature = '', profileSignature = '', following = true;
+  let pickerFilter = '', pickerSignature = '', profileSignature = '', following = true;
   let active = true, animations = true, anchor = null, holding = false;
   let holdTimer = 0, startPoint = null;
   let recovery = 0, retryVersion = 0, chatRevision = 0;
   let rowWidth = window.innerWidth;
   let touching = false, wheelUntil = 0, retiredHeight = 0, retireTimer = 0;
   let scrollAnimation = 0, pendingPin = false;
-  const stats = { updates: 0, inserted: 0, replaced: 0, removed: 0, pickerBuilds: 0, assetFailures: 0, scrollWrites: 0 };
+  const stats = { updates: 0, inserted: 0, replaced: 0, removed: 0, pickerBuilds: 0, scrollWrites: 0 };
   const send = data => window.webkit?.messageHandlers?.chat?.postMessage(data);
   const proxy = address => address.replace(/^https:/, 'dgg-asset:');
   const allows = item => account.privileged || (item.patreonOnly ? account.patreonMember : item.minimumSubTier <= (account.tier || 0));
-  const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const bottomOffset = viewport => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
 
   function rememberAnchor(scrolled = false) {
@@ -260,7 +259,6 @@
     if (!success && !failedResources.has(key)) send({ action: 'assetFailure' });
     if (success) failedResources.delete(key); else failedResources.add(key);
     for (const node of resources.get(key) || []) {
-      if (!success && !node.classList.contains('missing-asset')) stats.assetFailures++;
       node.classList.toggle('missing-asset', !success);
       if (node.classList.contains('flair')) node.textContent = success ? '' : node.getAttribute('aria-label');
       if (success) freeze(node, image);
@@ -495,7 +493,7 @@
     rememberAnchor();
     if (data.revision !== undefined) chatRevision = data.revision;
   }
-  function updatePicker() {
+  function updatePicker(search = pickerFilter) {
     const signature = JSON.stringify([manifestVersion, [...favorites].sort(), account.tier, account.patreonMember, account.privileged]);
     if (signature !== pickerSignature) {
       forget(content); content.replaceChildren(); stats.pickerBuilds++;
@@ -532,10 +530,7 @@
       pickerFilter = ''; // Fresh buttons are all visible.
       observe(content);
     }
-    setSearch(search);
-  }
-  function setSearch(value) {
-    search = String(value).toLowerCase();
+    search = search.toLowerCase();
     if (pickerFilter === search) return;
     pickerFilter = search;
     for (const section of content.querySelectorAll('section')) {
@@ -571,7 +566,7 @@
     if (data.active !== undefined) setActive(data.active);
     if (data.recovery !== undefined && data.recovery !== recovery) { recovery = data.recovery; retryFailedAssets(); }
     motion();
-    if (mode === 'picker') { if (data.search !== undefined) search = data.search; updatePicker(); }
+    if (mode === 'picker') updatePicker(data.search);
     else if (mode === 'badges') {
       if (profileSignature !== data.html) {
         forget(content); content.innerHTML = data.html || ''; profileSignature = data.html; observe(content);
@@ -615,6 +610,6 @@
   content.addEventListener('pointermove', event => {
     if (startPoint && Math.hypot(event.clientX - startPoint[0], event.clientY - startPoint[1]) > 8) clearTimeout(holdTimer);
   }, { passive: true });
-  window.ChatRenderer = { update, setSearch, assetFinished, scrollToBottom, metrics: () => ({ ...stats, nodes: records.size, mounted: [...records.values()].filter(item => !item.fragment).length, resources: resources.size, decoded: decoded.size }) };
+  window.ChatRenderer = { update, assetFinished, scrollToBottom, metrics: () => ({ ...stats, nodes: records.size, mounted: [...records.values()].filter(item => !item.fragment).length, resources: resources.size, decoded: decoded.size }) };
   send({ action: 'ready' });
 })();

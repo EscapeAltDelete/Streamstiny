@@ -6,8 +6,6 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   var nick: String { user.nick.isEmpty ? "System" : user.nick }
   let text: String
   let timestamp: Double
-  var features: [String] { user.features }
-  var roles: [String] { user.roles }
   let whisper: Bool
   let kind: String
   let heading: String?
@@ -16,7 +14,6 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
   let contributors: [Contributor]
   let audio: URL?
   let messageID: Int?
-  let recipient: String?
   var userID: Int? { user.userID }
   let eventExpiry: Date?
   let spotlightKey: String?
@@ -79,7 +76,6 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     timestamp = payload["timestamp"] as? Double ?? Date().timeIntervalSince1970 * 1000
     self.whisper = whisper
     self.kind = kind
-    self.recipient = recipient
     spotlightKey = payload["key"] as? String
     spotlightedBy = payload["spotlightedBy"] as? String
     if let expiry = payload["expirationTimestamp"] as? Double, expiry.isFinite {

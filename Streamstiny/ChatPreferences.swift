@@ -17,8 +17,7 @@ enum ChatPreferences {
     cachedRules = rules
     return rules
   }
-  @MainActor static var customHighlights: [String] { textRules.customHighlights }
-  @MainActor static func highlighted(_ text: String) -> Bool { textRules.highlighted(text) }
+  static var autocomplete: Bool { UserDefaults.standard.object(forKey: "chatAutocomplete") as? Bool ?? true }
   // Merge supported native preferences into the existing website settings,
   // retaining keys that this client does not own.
   private static let mapping: [(web: String, native: String, inverted: Bool)] = [
@@ -31,17 +30,24 @@ enum ChatPreferences {
     ("hidensfw", "hideNSFWLinks", false), ("hidensfl", "hideNSFLLinks", false),
     ("censorbadwords", "censorChatWords", false), ("showhispersinchat", "showWhispersInChat", false),
   ]
-  @MainActor static func load(into chat: ChatStore) async throws {
-    let identity = chat.identity
+  @MainActor private static func websiteSettings(for chat: ChatStore) async throws -> [String: Any] {
+    guard let identity = chat.identity else { throw ChatInputError.loginRequired }
     let data = try await DestinyAccount.request("/api/chat/me/settings")
-    guard identity != nil, chat.identity == identity else { throw ChatInputError.loginRequired }
+    guard chat.identity == identity else { throw ChatInputError.loginRequired }
     guard let entries = try JSONSerialization.jsonObject(with: data) as? [[Any]] else {
-      throw ChatInputError.invalidCommand("Website settings could not be read.")
+      throw ChatInputError.invalidCommand("Website settings could not be read; nothing was overwritten.")
     }
-    let values = Dictionary(entries.compactMap { entry -> (String, Any)? in
-      guard entry.count == 2, let key = entry[0] as? String else { return nil }
-      return (key, entry[1])
-    }, uniquingKeysWith: { _, new in new })
+    var values: [String: Any] = [:]
+    for entry in entries {
+      guard entry.count == 2, let key = entry[0] as? String else {
+        throw ChatInputError.invalidCommand("Malformed website setting; nothing was overwritten.")
+      }
+      values[key] = entry[1]
+    }
+    return values
+  }
+  @MainActor static func load(into chat: ChatStore) async throws {
+    let values = try await websiteSettings(for: chat)
     let defaults = UserDefaults.standard
     for item in mapping {
       if let value = values[item.web] as? Bool { defaults.set(item.inverted ? !value : value, forKey: item.native) }
@@ -70,25 +76,16 @@ enum ChatPreferences {
     chat.settingsChanged()
   }
   @MainActor static func save(from chat: ChatStore) async throws {
-    let identity = chat.identity
-    let data = try await DestinyAccount.request("/api/chat/me/settings")
-    guard identity != nil, chat.identity == identity else { throw ChatInputError.loginRequired }
-    guard let entries = try JSONSerialization.jsonObject(with: data) as? [[Any]] else {
-      throw ChatInputError.invalidCommand("Existing website settings could not be read; nothing was overwritten.")
-    }
-    var values = Dictionary(entries.compactMap { entry -> (String, Any)? in
-      guard entry.count == 2, let key = entry[0] as? String else { return nil }
-      return (key, entry[1])
-    }, uniquingKeysWith: { _, new in new })
+    var values = try await websiteSettings(for: chat)
     let defaults = UserDefaults.standard
     for item in mapping {
-      let value = defaults.bool(forKey: item.native)
+      let value = item.native == "chatAutocomplete" ? autocomplete : defaults.bool(forKey: item.native)
       values[item.web] = item.inverted ? !value : value
     }
-    values["maxlines"] = defaults.integer(forKey: "maximumChatMessages") == 0 ? 1000 : defaults.integer(forKey: "maximumChatMessages")
+    values["maxlines"] = chat.maximumMessages
     values["showremoved"] = removedMessages
     values["timestampformat"] = defaults.string(forKey: "chatTimestampFormat") ?? "HH:mm"
-    values["customhighlight"] = customHighlights
+    values["customhighlight"] = textRules.customHighlights
     values["ignorenicks"] = chat.ignored.sorted()
     values["highlightnicks"] = chat.highlighted.sorted()
     values["favoriteemotes"] = defaults.stringArray(forKey: "favoriteEmotes") ?? []

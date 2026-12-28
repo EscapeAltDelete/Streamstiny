@@ -7,14 +7,14 @@ struct TwitchCredentials: Sendable {
   let token: String?
   let deviceID: String
   let integrity: String?
-  var clientID: String = TwitchResolver.clientID
+  let clientID: String
 }
 
 @MainActor @Observable final class TwitchAccount {
   static let shared = TwitchAccount()
   private static let service = "gg.streamstiny.twitch"
   private(set) var login: String?
-  private(set) var linked: Bool
+  var linked: Bool { token != nil }
   private(set) var message: String?
   private var token: String?
   private var proof: (value: String, expires: Date)?
@@ -24,9 +24,7 @@ struct TwitchCredentials: Sendable {
   private let websiteData = WKWebsiteDataStore.nonPersistent()
 
   private init() {
-    let storedToken = TokenStore.read(service: Self.service)
-    token = storedToken
-    linked = storedToken != nil
+    token = TokenStore.read(service: Self.service)
     login = UserDefaults.standard.string(forKey: "twitchLogin")
     deviceID = UserDefaults.standard.string(forKey: "twitchDeviceID")
       ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -40,7 +38,26 @@ struct TwitchCredentials: Sendable {
   }
   fileprivate func loginFailed(_ description: String) { message = description }
 
-  func link(_ candidate: String, device: String?) async -> Bool {
+  fileprivate static func loginCookies(_ cookies: [HTTPCookie]) -> (token: String, device: String?)? {
+    func value(_ name: String) -> String? {
+      cookies.first {
+        $0.name == name && [".twitch.tv", "twitch.tv", "www.twitch.tv", ".www.twitch.tv"].contains($0.domain.lowercased())
+      }?.value
+    }
+    guard let token = value("auth-token") else { return nil }
+    return (token, value("unique_id"))
+  }
+
+  private func replaceToken(_ value: String?) throws {
+    try TokenStore.save(value ?? "", service: Self.service)
+    generation += 1
+    authorization?.cancel()
+    authorization = nil
+    proof = nil
+    token = value
+  }
+
+  fileprivate func link(_ candidate: String, device: String?) async -> Bool {
     guard (20...256).contains(candidate.count), candidate.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
       message = "Twitch did not return a valid sign-in token."; return false
     }
@@ -55,24 +72,18 @@ struct TwitchCredentials: Sendable {
       let (bytes, response) = try await session.data(for: request)
       try Task.checkCancellation()
       guard generation == version else { return false }
-      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      guard status == 200 else { throw PlaybackFailure.http(status) }
+      guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+      guard response.statusCode == 200 else { throw PlaybackFailure.http(response.statusCode) }
       guard bytes.count <= 64 * 1024,
         let json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
         let clientID = json["client_id"] as? String, !clientID.isEmpty,
         let name = json["login"] as? String, !name.isEmpty
       else { throw TwitchFailure.signIn }
-      try TokenStore.save(candidate, service: Self.service)
-      generation += 1
-      authorization?.cancel()
-      authorization = nil
-      proof = nil
-      token = candidate
+      try replaceToken(candidate)
       if let device, !device.isEmpty {
         deviceID = device
         UserDefaults.standard.set(device, forKey: "twitchDeviceID")
       }
-      linked = true
       login = name
       UserDefaults.standard.set(clientID, forKey: "twitchClientID")
       UserDefaults.standard.set(name, forKey: "twitchLogin")
@@ -85,38 +96,18 @@ struct TwitchCredentials: Sendable {
     }
   }
 
-  func signOut() async {
+  func signOut(expiredToken: String? = nil) async {
+    // A stale request must never clear a newer login.
+    if let expiredToken, expiredToken != token { return }
     do {
-      try TokenStore.save("", service: Self.service)
-      generation += 1
-      authorization?.cancel()
-      authorization = nil
-      proof = nil
-      token = nil
+      try replaceToken(nil)
       login = nil
-      linked = false
       UserDefaults.standard.removeObject(forKey: "twitchLogin")
-      message = nil
+      UserDefaults.standard.removeObject(forKey: "twitchClientID")
+      message = expiredToken == nil ? nil : "Your Twitch session expired. Sign in again to restore account benefits."
       await websiteData.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-      NotificationCenter.default.post(name: .twitchAccountChanged, object: nil)
-    } catch { message = error.localizedDescription }
-  }
-
-  func invalidate(_ expired: String?) async {
-    guard token == expired else { return }
-    // Guest playback can continue after expiration; never discard a newer login.
-    do {
-      try TokenStore.save("", service: Self.service)
-      generation += 1
-      authorization?.cancel()
-      authorization = nil
-      token = nil
-      proof = nil
-      login = nil
-      linked = false
-      UserDefaults.standard.removeObject(forKey: "twitchLogin")
-      message = "Your Twitch session expired. Sign in again to restore account benefits."
-      await websiteData.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+      // On expiry the resolver already retries as a guest.
+      if expiredToken == nil { NotificationCenter.default.post(name: .twitchAccountChanged, object: nil) }
     } catch { message = error.localizedDescription }
   }
 
@@ -268,11 +259,10 @@ struct TwitchLoginView: View {
         Task {
           defer { checking = false }
           let cookies = await browser.configuration.websiteDataStore.httpCookieStore.allCookies()
-          guard let token = cookies.first(where: {
-            $0.name == "auth-token" && [".twitch.tv", "twitch.tv", "www.twitch.tv", ".www.twitch.tv"].contains($0.domain.lowercased())
-          })?.value else { TwitchAccount.shared.loginFailed("Complete the Twitch website sign-in first."); return }
-          let device = cookies.first { $0.name == "unique_id" && [".twitch.tv", "twitch.tv", "www.twitch.tv", ".www.twitch.tv"].contains($0.domain.lowercased()) }?.value
-          if await TwitchAccount.shared.link(token, device: device) { completed() }
+          guard let login = TwitchAccount.loginCookies(cookies) else {
+            TwitchAccount.shared.loginFailed("Complete the Twitch website sign-in first."); return
+          }
+          if await TwitchAccount.shared.link(login.token, device: login.device) { completed() }
         }
       }.buttonStyle(.borderedProminent).disabled(checking).padding(8)
     }
@@ -312,13 +302,10 @@ private struct TwitchLoginBrowser: UIViewRepresentable {
         defer { self?.linking = nil }
         let cookies = await cookieStore.allCookies()
         guard let self, active, !Task.isCancelled,
-          let token = cookies.first(where: {
-            $0.name == "auth-token" && [".twitch.tv", "twitch.tv", "www.twitch.tv", ".www.twitch.tv"].contains($0.domain.lowercased())
-          })?.value, token != candidate
+          let login = TwitchAccount.loginCookies(cookies), login.token != candidate
         else { return }
-        let device = cookies.first { $0.name == "unique_id" && [".twitch.tv", "twitch.tv", "www.twitch.tv", ".www.twitch.tv"].contains($0.domain.lowercased()) }?.value
-        if await TwitchAccount.shared.link(token, device: device), active, !Task.isCancelled {
-          candidate = token; completed()
+        if await TwitchAccount.shared.link(login.token, device: login.device), active, !Task.isCancelled {
+          candidate = login.token; completed()
         }
       }
     }
@@ -335,9 +322,7 @@ private struct TwitchLoginBrowser: UIViewRepresentable {
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
       decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-      guard let url = navigationAction.request.url, url.scheme == "https"
-      else { decisionHandler(.cancel); return }
-      decisionHandler(.allow)
+      decisionHandler(navigationAction.request.url?.scheme == "https" ? .allow : .cancel)
     }
   }
 }
