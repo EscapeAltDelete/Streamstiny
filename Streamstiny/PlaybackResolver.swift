@@ -4,6 +4,15 @@ struct PlaybackMedia: Sendable {
   let url: URL
   let variants: [HLSVariant]?
   let headers: [String: String]
+  var additionalQualities: (@Sendable () async throws -> (tracks: [HLSVariant], heights: Set<Int>))?
+  var advertisedHeights: Set<Int> = []
+  func expanded(with primary: [HLSVariant]) async throws -> PlaybackMedia {
+    guard let additionalQualities else { return self }
+    let extra = try await additionalQualities()
+    var result = PlaybackMedia(url, variants: HLSVariant.merging(primary, with: extra.tracks), headers: headers)
+    result.advertisedHeights = advertisedHeights.union(extra.heights)
+    return result
+  }
   init(
     _ url: URL, variants: [HLSVariant]? = nil,
     headers: [String: String] = [:]
@@ -31,6 +40,11 @@ enum PlaybackFailure: LocalizedError {
 }
 
 extension URLSession {
+  func dashVariants(at url: URL) async throws -> [HLSVariant] {
+    let data = try await playbackData(for: URLRequest(url: url))
+    return try DASHManifest(url: url).variants(in: data)
+  }
+
   func playbackData(for request: URLRequest) async throws -> Data {
     let (data, response) = try await self.data(for: request)
     try Task.checkCancellation()
@@ -38,6 +52,54 @@ extension URLSession {
     guard response.statusCode == 200 else { throw PlaybackFailure.http(response.statusCode) }
     guard data.count <= 8 * 1024 * 1024 else { throw PlaybackFailure.unavailable }
     return data
+  }
+}
+
+// Read the track list only. KSPlayer handles timing, live updates and audio
+// synchronization by opening the original MPD, never a video-only segment.
+final class DASHManifest: NSObject, XMLParserDelegate {
+  private let url: URL
+  private var adaptation: [String: String] = [:]
+  private var video: [HLSVariant] = []
+  private var hasAudio = false
+  private var protected = false
+  private var periods = 0
+
+  init(url: URL) { self.url = url }
+
+  func variants(in data: Data) throws -> [HLSVariant] {
+    guard data.range(of: Data("<!DOCTYPE".utf8)) == nil else { throw PlaybackFailure.unavailable }
+    let parser = XMLParser(data: data)
+    parser.delegate = self
+    parser.shouldResolveExternalEntities = false
+    guard parser.parse(), periods == 1 else { throw PlaybackFailure.unavailable }
+    guard !protected else { throw PlaybackFailure.restricted }
+    guard hasAudio, !video.isEmpty else { throw PlaybackFailure.unavailable }
+    return HLSVariant.merging([], with: HLSVariant.ranked(video))
+  }
+
+  func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
+    qualifiedName: String?, attributes fields: [String: String]) {
+    switch name {
+    case "Period": periods += 1
+    case "ContentProtection": protected = true
+    case "AdaptationSet": adaptation = fields
+    case "Representation":
+      func value(_ key: String) -> String? { fields[key] ?? adaptation[key] }
+      let mime = value("mimeType") ?? ""
+      if mime.hasPrefix("audio/") || value("contentType") == "audio" { hasAudio = true; return }
+      guard mime.hasPrefix("video/") || value("contentType") == "video",
+        let width = value("width").flatMap(Int.init), let height = value("height").flatMap(Int.init),
+        (1...16384).contains(width), (1...16384).contains(height),
+        let bandwidth = value("bandwidth").flatMap(Double.init), bandwidth.isFinite, bandwidth > 0 else { return }
+      let rate = (value("frameRate") ?? "0").split(separator: "/", maxSplits: 1)
+      guard let first = rate.first, let numerator = Double(first) else { return }
+      let fps = numerator / (rate.count == 2 ? Double(rate[1]) ?? 0 : 1)
+      guard (0...240).contains(fps) else { return }
+      video.append(HLSVariant(url: url, width: width, height: height, bandwidth: bandwidth,
+        frameRate: fps, externalMedia: true, codecs: value("codecs") ?? "", trackManifest: url))
+    default: break
+    }
   }
 }
 
@@ -57,6 +119,26 @@ actor PlaybackResolver {
   }
 
   deinit { session.invalidateAndCancel() }
+
+  func liveManifest(for variant: HLSVariant) async throws -> String {
+    guard let audio = variant.liveAudio else { throw PlaybackFailure.unavailable }
+    async let videoHead = liveSequence(variant.url, signature: [0x1a, 0x45, 0xdf, 0xa3])
+    async let audioHead = liveSequence(audio.url, signature: Array("ftyp".utf8), offset: 4)
+    let (video, sound) = try await (videoHead, audioHead)
+    guard abs(video - sound) <= 1 else { throw PlaybackFailure.unavailable }
+    return try YouTubeResolver.liveManifest(variant, head: min(video, sound), now: Date())
+  }
+
+  private func liveSequence(_ url: URL, signature: [UInt8], offset: Int = 0) async throws -> Int {
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+    request.setValue("bytes=0-31", forHTTPHeaderField: "Range")
+    let (data, response) = try await session.data(for: request)
+    guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+      data.dropFirst(offset).starts(with: signature),
+      let head = http.value(forHTTPHeaderField: "X-Head-Seqnum").flatMap(Int.init),
+      (1...Int(Int32.max)).contains(head) else { throw PlaybackFailure.unavailable }
+    return head
+  }
 
   func twitchAlternative(_ source: StreamSource, playerType: String) async throws -> PlaybackMedia {
     try await twitch.alternative(source, playerType: playerType)
@@ -86,6 +168,9 @@ actor PlaybackResolver {
   }
 
   func variants(at url: URL) async throws -> [HLSVariant] {
+    if url.pathExtension.lowercased() == "mpd" {
+      return try await session.dashVariants(at: url)
+    }
     guard url.pathExtension.lowercased() == "m3u8" else { return [] }
     let (data, response) = try await session.data(from: url)
     try Task.checkCancellation()
@@ -133,6 +218,9 @@ actor PlaybackResolver {
     switch source.provider {
     case .direct:
       guard let url = source.pageURL else { throw SourceError.invalid }
+      if url.pathExtension.lowercased() == "mpd" {
+        return PlaybackMedia(url, variants: try await session.dashVariants(at: url))
+      }
       return PlaybackMedia(url)
     case .kick:
       let json = try await object("https://kick.com/api/v2/channels/\(source.key)")
@@ -183,11 +271,19 @@ actor PlaybackResolver {
       let json = try await object("https://player.vimeo.com/video/\(source.key)/config")
       let request = json["request"] as? [String: Any] ?? [:]
       let files = request["files"] as? [String: Any] ?? [:]
+      let progressive = (files["progressive"] as? [[String: Any]] ?? []).compactMap(Self.progressiveVariant)
       if let hls = files["hls"] as? [String: Any],
         let cdns = hls["cdns"] as? [String: [String: Any]]
       {
         let name = hls["default_cdn"] as? String ?? ""
-        if let url = cdns[name]?["url"] as? String { return try media(url) }
+        if let url = cdns[name]?["url"] as? String {
+          var result = try media(url)
+          if !progressive.isEmpty { result.additionalQualities = { (progressive, []) } }
+          return result
+        }
+      }
+      if let best = HLSVariant.ranked(progressive).first {
+        return PlaybackMedia(best.url, variants: HLSVariant.merging([], with: progressive))
       }
       throw PlaybackFailure.unavailable
     case .youtube:
@@ -199,6 +295,17 @@ actor PlaybackResolver {
     case .twitch:
       return try await twitch.resolve(source)
     }
+  }
+
+  private static func progressiveVariant(_ file: [String: Any]) -> HLSVariant? {
+    guard let address = file["url"] as? String, let url = URL(string: address),
+      url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
+      let width = file["width"] as? Int, let height = file["height"] as? Int,
+      (1...16384).contains(width), (1...16384).contains(height) else { return nil }
+    let fps = file["fps"] as? Double ?? 0
+    guard (0...240).contains(fps) else { return nil }
+    return HLSVariant(url: url, width: width, height: height, bandwidth: 0,
+      frameRate: fps, externalMedia: false, codecs: file["codec"] as? String ?? "")
   }
 
   private func media(_ text: String?) throws -> PlaybackMedia {

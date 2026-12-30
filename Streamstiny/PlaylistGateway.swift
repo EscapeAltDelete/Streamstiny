@@ -48,6 +48,9 @@ import Foundation
   func url(for remote: URL) async -> URL {
     await session.route(remote, port: port)
   }
+  func publishDASH(_ manifest: String) async -> URL {
+    await session.publishDASH(manifest, port: port)
+  }
   func waitForClean() async -> Bool {
     let clean = await session.waitForClean()
     waiting = await session.waiting
@@ -88,7 +91,8 @@ import Foundation
           let result = await session.response(path: String(fields[1]))
           self?.waiting = await session.waiting
           let body = Data(result.text.utf8)
-          var response = Data("HTTP/1.1 \(result.status) \(result.status == 200 ? "OK" : "Unavailable")\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
+          let mime = fields[1].hasSuffix(".mpd") ? "application/dash+xml" : "application/vnd.apple.mpegurl"
+          var response = Data("HTTP/1.1 \(result.status) \(result.status == 200 ? "OK" : "Unavailable")\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
           if fields[0] == "GET" { response.append(body) }
           try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: response, completion: .contentProcessed { error in
@@ -110,6 +114,7 @@ actor PlaylistSession {
   private let blockAds: Bool
   private let lowLatency: Bool
   private var routes: [String: URL] = [:]
+  private var dash: (path: String, manifest: String)?
   private var paths: [URL: String] = [:]
   private var port: UInt16 = 0
   private var timelines: [URL: TwitchAdTimeline] = [:]
@@ -143,8 +148,14 @@ actor PlaylistSession {
     }
     return URL(string: "http://127.0.0.1:\(port)" + paths[url]!)!
   }
+  func publishDASH(_ manifest: String, port: UInt16) -> URL {
+    let path = "/\(UUID().uuidString).mpd"
+    dash = (path, manifest)
+    return URL(string: "http://127.0.0.1:\(port)\(path)")!
+  }
   func response(path: String) async -> (status: Int, text: String) {
     guard !stopped, !Task.isCancelled else { return (502, "") }
+    if let dash, dash.path == path { return (200, dash.manifest) }
     guard let url = routes[path] else { return (404, "") }
     if let work = inFlight[url] { return await work.value }
     let work = Task { await self.process(url) }

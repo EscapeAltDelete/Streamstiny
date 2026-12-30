@@ -76,6 +76,56 @@ import AVFoundation
 }
 
 @MainActor final class PlayerAcceptanceTests: XCTestCase {
+  func testNativeResolutionSelection() async throws {
+    let master = try XCTUnwrap(URL(string: "https://video.example/live.m3u8"))
+    let dash = try XCTUnwrap(URL(string: "https://video.example/live.mpd"))
+    XCTAssertEqual(try StreamSource.parse(dash.absoluteString).provider, .direct)
+    let hls = HLSPlaylist.variants("""
+      #EXTM3U
+      #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080
+      hd.m3u8
+      """, base: master)
+    let mpd = """
+      <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>
+      <AdaptationSet mimeType="audio/mp4"><Representation bandwidth="128000"/></AdaptationSet>
+      <AdaptationSet mimeType="video/mp4" frameRate="60000/1001" codecs="vp09.00">
+      <Representation width="1920" height="1080" bandwidth="4000000"/>
+      <Representation width="2560" height="1440" bandwidth="8000000"/>
+      <Representation width="3840" height="2160" bandwidth="16000000"/>
+      </AdaptationSet></Period></MPD>
+      """
+    let tracks = try DASHManifest(url: dash).variants(in: Data(mpd.utf8))
+    var media = PlaybackMedia(master, variants: hls)
+    media.additionalQualities = { (tracks, [2160, 4320]) }
+    let expanded = try await media.expanded(with: hls)
+    let choices = try XCTUnwrap(expanded.variants)
+    XCTAssertEqual(choices.map(\.height), [2160, 1440, 1080])
+    XCTAssertEqual(choices[0].label, "2160p · 60 fps · VP9")
+    XCTAssertEqual(expanded.advertisedHeights.subtracting(choices.map(\.height)), [4320])
+    XCTAssertEqual(NativePlayback.playbackURL(master: master, variant: choices[0], edgeURL: nil), dash)
+    XCTAssertEqual(NativePlayback.playbackURL(master: master, variant: choices[2], edgeURL: nil).lastPathComponent, "hd.m3u8")
+    XCTAssertEqual(NativePlayback.playbackURL(master: master, variant: nil, edgeURL: nil), master)
+    for invalid in [mpd.replacingOccurrences(of: "audio/mp4", with: "text/plain"),
+      mpd.replacingOccurrences(of: "<Period>", with: "<Period><ContentProtection/>")] {
+      XCTAssertThrowsError(try DASHManifest(url: dash).variants(in: Data(invalid.utf8)))
+    }
+    let video = try XCTUnwrap(URL(string: "https://cdn.googlevideo.com/video?itag=313&live=1"))
+    let audio = try XCTUnwrap(URL(string: "https://cdn.googlevideo.com/audio?itag=140&live=1"))
+    let live = HLSVariant(url: video, width: 3840, height: 2160, bandwidth: 14000000,
+      frameRate: 30, externalMedia: false, codecs: "vp9", liveAudio: .init(url: audio, duration: 5, bandwidth: 128000))
+    let manifest = try YouTubeResolver.liveManifest(live, head: 101, now: Date(timeIntervalSince1970: 120))
+    XCTAssertEqual(manifest.components(separatedBy: "startNumber=\"89\"").count, 3)
+    XCTAssertEqual(manifest.components(separatedBy: "&amp;sq=$Number$").count, 3)
+    XCTAssertTrue(manifest.contains("1970-01-01T00:01:00Z"))
+    let gateway = try await PlaylistGateway.start(source: StreamSource(provider: .youtube, key: "video"),
+      variants: [], resolver: PlaybackResolver())
+    defer { gateway.stop() }
+    let local = await gateway.publishDASH(manifest)
+    let (data, response) = try await URLSession.shared.data(from: local)
+    XCTAssertEqual(response.mimeType, "application/dash+xml")
+    XCTAssertEqual(try DASHManifest(url: local).variants(in: data).map(\.height), [2160])
+  }
+
   func testFailedSwitchReleasesPreviousStream() async {
     let playback = NativePlayback()
     defer { playback.stop() }

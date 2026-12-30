@@ -8,17 +8,51 @@ struct HLSVariant: Identifiable, Equatable, Sendable {
   let frameRate: Double
   let externalMedia: Bool
   var codecs: String = ""
+  // A second master (for example DASH) owns its own audio and video tracks.
+  var trackManifest: URL?
+  struct LiveAudio: Equatable, Sendable {
+    let url: URL
+    let duration: Int
+    let bandwidth: Int
+  }
+  var liveAudio: LiveAudio?
   var isSource: Bool { width == 0 && height == 0 }
   var isPortrait: Bool { height > width }
   var id: String { "\(width)x\(height):\(Int(frameRate.rounded())):\(externalMedia):\(codecs)" }
   var label: String {
     guard height > 0 else { return "Source" }
     let codec = codecs.lowercased()
-    let suffix = codec.contains("hvc") || codec.contains("hev") || codec.contains("h265") ? " · HEVC" : ""
+    let suffix: String
+    if codec.contains("hvc") || codec.contains("hev") || codec.contains("h265") { suffix = " · HEVC" }
+    else if codec.contains("vp9") || codec.contains("vp09") { suffix = " · VP9" }
+    else if codec.contains("av01") { suffix = " · AV1" }
+    else { suffix = "" }
     return "\(min(width, height))p" + (isPortrait ? " · Portrait" : "")
       + (frameRate > 30 ? " · \(Int(frameRate.rounded())) fps" : "") + suffix
   }
-  func playbackURL(master: URL) -> URL { externalMedia ? master : url }
+  func playbackURL(master: URL) -> URL { trackManifest ?? (externalMedia ? master : url) }
+
+  static func ranked(_ variants: [HLSVariant]) -> [HLSVariant] {
+    variants.sorted {
+      if $0.isSource != $1.isSource { return $0.isSource }
+      let leftPixels = $0.width * $0.height, rightPixels = $1.width * $1.height
+      if leftPixels != rightPixels { return leftPixels > rightPixels }
+      if $0.isPortrait != $1.isPortrait { return !$0.isPortrait }
+      if $0.frameRate != $1.frameRate { return $0.frameRate > $1.frameRate }
+      return $0.bandwidth > $1.bandwidth
+    }
+  }
+
+  static func merging(_ primary: [HLSVariant], with extra: [HLSVariant]) -> [HLSVariant] {
+    var result = primary
+    for candidate in extra where !result.contains(where: {
+      $0.width == candidate.width && $0.height == candidate.height &&
+        ($0.frameRate == 0 || candidate.frameRate == 0 || $0.frameRate.rounded() == candidate.frameRate.rounded())
+    }) {
+      result.append(candidate)
+    }
+    return ranked(result)
+  }
 }
 
 enum HLSPlaylist {
@@ -81,14 +115,7 @@ enum HLSPlaylist {
         result.append(variant)
       }
     }
-    return result.sorted {
-      if $0.isSource != $1.isSource { return $0.isSource }
-      let leftPixels = $0.width * $0.height, rightPixels = $1.width * $1.height
-      if leftPixels != rightPixels { return leftPixels > rightPixels }
-      if $0.isPortrait != $1.isPortrait { return !$0.isPortrait }
-      if $0.frameRate != $1.frameRate { return $0.frameRate > $1.frameRate }
-      return $0.bandwidth > $1.bandwidth
-    }
+    return HLSVariant.ranked(result)
   }
 }
 

@@ -175,6 +175,8 @@ private final class HLSOptions: KSOptions {
       guard let format = track.formatDescription else { continue }
       let size = CMVideoFormatDescriptionGetDimensions(format)
       guard variant.isSource || (Int(size.width) <= variant.width && Int(size.height) <= variant.height) else { continue }
+      if variant.frameRate > 0, track.nominalFrameRate.rounded() > Float(variant.frameRate.rounded()),
+        Int(size.width) == variant.width, Int(size.height) == variant.height { continue }
       let rank = (Int64(size.width) * Int64(size.height), track.nominalFrameRate, track.bitRate)
       if let best, rank <= best { continue }
       best = rank

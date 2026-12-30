@@ -356,6 +356,24 @@ enum PlaybackResolverTests {
     PlaybackProtocol.prepare(["www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + player), "manifest.googlevideo.com/master.m3u8": (200, master)])
     let youtube = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
     precondition(youtube.variants?.count == 1 && PlaybackProtocol.count == 2)
+    let adaptive = #"""
+      {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"adaptiveFormats":[
+        {"mimeType":"video/webm; codecs=\"vp9\"","url":"https://cdn.googlevideo.com/video?live=1","width":3840,"height":2160,"fps":60,"bitrate":18000000,"targetDurationSec":5},
+        {"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","url":"https://cdn.googlevideo.com/audio?live=1","bitrate":144000,"targetDurationSec":5},
+        {"height":1440}
+      ]}}
+      """#
+    let endpoint = "www.youtube.com/youtubei/v1/player:28"
+    PlaybackProtocol.prepare([endpoint: (200, adaptive)])
+    let expanded = try await youtube.expanded(with: youtube.variants ?? [])
+    precondition(expanded.variants?.map(\.height) == [2160, 720] && expanded.advertisedHeights == [2160, 1440])
+    precondition(expanded.variants?.first?.liveAudio?.url.path == "/audio" && PlaybackProtocol.count == 1)
+    for rejected in [adaptive.replacingOccurrences(of: "cdn.googlevideo.com/audio", with: "example.com/audio"),
+      adaptive.replacingOccurrences(of: #""videoId":"video""#, with: #""videoId":"other""#)] {
+      PlaybackProtocol.prepare([endpoint: (200, rejected)])
+      let limited = try await youtube.expanded(with: youtube.variants ?? [])
+      precondition(limited.variants == youtube.variants, "Never offer video without its matching broadcast and audio")
+    }
     PlaybackProtocol.prepare(["www.youtube.com/youtubei/v1/player:101": (403, ""), "www.youtube.com/youtubei/v1/player:3": (200, player), "manifest.googlevideo.com/master.m3u8": (200, master)])
     let fallback = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
     precondition(fallback.variants?.count == 1, "One failed client must not hide the other client's media")

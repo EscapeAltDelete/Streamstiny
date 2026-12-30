@@ -16,6 +16,9 @@ import UIKit
   var error: String? { status.error }
   private var pipelineFailed: Bool { hls?.finished == true }
   private(set) var variants: [HLSVariant] = []
+  var unavailableHeights: [Int] {
+    (media?.advertisedHeights ?? []).subtracting(variants.map(\.height)).sorted(by: >)
+  }
   private(set) var qualityID: String?
   private(set) var edge: AngelEdge?
   private(set) var discovering = false
@@ -131,8 +134,8 @@ import UIKit
       }
     }
     do {
-      let media = try await resolver.resolve(source)
-      if verifyEnd, source.provider == .direct,
+      var media = try await resolver.resolve(source)
+      if verifyEnd, source.provider == .direct, media.url.pathExtension.lowercased() == "m3u8",
         try await resolver.ended(at: media.url) {
         guard version == generation, !Task.isCancelled else { return }
         streamEnded(); return
@@ -144,6 +147,17 @@ import UIKit
       guard version == generation else { return }
       if choices == nil, highestQuality || (force && qualityID != nil) {
         choices = try await resolver.variants(at: media.url)
+        guard version == generation, !Task.isCancelled else { return }
+      }
+      if force, let preferred, let primary = choices, media.additionalQualities != nil,
+        !primary.contains(where: { $0.id == preferred.id }) {
+        do {
+          media = try await media.expanded(with: primary)
+          choices = media.variants
+        } catch {
+          guard version == generation, !Task.isCancelled else { return }
+          settingsError = "Couldn’t restore the selected resolution."
+        }
         guard version == generation, !Task.isCancelled else { return }
       }
       if let choices { variants = choices }
@@ -180,7 +194,14 @@ import UIKit
         guard version == generation, !Task.isCancelled else { gateway?.stop(); return }
       }
       let remoteURL = Self.playbackURL(master: media.url, variant: variant, edgeURL: edgeURL)
-      let playbackURL = await gateway?.url(for: remoteURL) ?? remoteURL
+      let playbackURL: URL
+      if let variant, variant.liveAudio != nil {
+        let live = try await liveStream(variant, source: source)
+        gateway = live.gateway
+        playbackURL = live.url
+      } else {
+        playbackURL = await gateway?.url(for: remoteURL) ?? remoteURL
+      }
       guard version == generation, !Task.isCancelled else { gateway?.stop(); return }
       installHLS(playbackURL, variant: variant)
       installed = true
@@ -190,7 +211,9 @@ import UIKit
       status = wantsPlayback ? .buffering : .paused
       stall?.cancel()
       stall = nil
-      if variants.isEmpty, choices == nil { discover(media.url, version: version) }
+      if choices == nil || (media.additionalQualities != nil && (highestQuality || qualityInfoVisible)) {
+        discover(media, version: version)
+      }
       updateTime()
     } catch is CancellationError { if version == generation { status = .paused } }
     catch PlaybackFailure.offline {
@@ -209,6 +232,13 @@ import UIKit
     edgeURL ?? variant?.playbackURL(master: master) ?? master
   }
 
+  private func liveStream(_ variant: HLSVariant, source: StreamSource) async throws -> (gateway: PlaylistGateway, url: URL) {
+    let manifest = try await resolver.liveManifest(for: variant)
+    try Task.checkCancellation()
+    let gateway = try await PlaylistGateway.start(source: source, variants: [], resolver: resolver)
+    return (gateway, await gateway.publishDASH(manifest))
+  }
+
   private func installHLS(_ url: URL, variant: HLSVariant?) {
     guard let provider = source?.provider else { return }
     if let hls {
@@ -222,15 +252,22 @@ import UIKit
     hls?.start()
   }
 
-  private func discover(_ url: URL, version: Int) {
+  private func discover(_ media: PlaybackMedia, version: Int) {
     discovering = true
+    let change = selectionVersion
     discovery = Task { [weak self] in
       guard let self else { return }
       do {
-        let choices = try await resolver.variants(at: url)
+        let choices: [HLSVariant]
+        if let primary = media.variants { choices = primary }
+        else { choices = try await resolver.variants(at: media.url) }
         guard generation == version, !Task.isCancelled else { return }
         variants = choices
-        selectPreferredQuality()
+        let expanded = try await media.expanded(with: choices)
+        guard generation == version, !Task.isCancelled else { return }
+        self.media = expanded
+        variants = expanded.variants ?? choices
+        if change == selectionVersion { selectPreferredQuality() }
       } catch {
         guard generation == version, !Task.isCancelled else { return }
         settingsError = "Couldn’t load resolutions."
@@ -248,7 +285,10 @@ import UIKit
     if !showBitrate { clearBitrate() }
     nextBitrateCheck = 0
     nextBufferCheck = 0
-    if changedQuality { selectPreferredQuality() }
+    if changedQuality {
+      if let media, media.additionalQualities != nil, !discovering { discover(media, version: generation) }
+      else { selectPreferredQuality() }
+    }
     updateTime()
   }
 
@@ -262,6 +302,9 @@ import UIKit
 
   func setQualityInfoVisible(_ visible: Bool) {
     qualityInfoVisible = visible
+    if visible, !loading, !discovering, let media, media.additionalQualities != nil {
+      discover(media, version: generation)
+    }
     if visible { updateTime() }
   }
 
@@ -299,11 +342,11 @@ import UIKit
     guard let media else { return }
     discovery?.cancel()
     settingsError = nil
-    discover(media.url, version: generation)
+    discover(media, version: generation)
   }
 
   func chooseQuality(_ id: String?, edge requestedEdge: AngelEdge? = nil) {
-    guard !loading, let media else { return }
+    guard !loading, let media, let source else { return }
     guard id != qualityID || requestedEdge != edge else { return }
     let variant = variants.first { $0.id == id }
     guard id == nil || variant != nil else { return }
@@ -327,7 +370,20 @@ import UIKit
         }
         guard generation == version, selectionVersion == change, !Task.isCancelled else { return }
         let remoteURL = Self.playbackURL(master: media.url, variant: variant, edgeURL: edgeURL)
-        let playbackURL = await playlistGateway?.url(for: remoteURL) ?? remoteURL
+        let playbackURL: URL
+        if source.provider == .youtube {
+          var next: PlaylistGateway?
+          if let variant, variant.liveAudio != nil {
+            let live = try await liveStream(variant, source: source)
+            next = live.gateway
+            playbackURL = live.url
+          } else { playbackURL = remoteURL }
+          guard generation == version, selectionVersion == change, !Task.isCancelled else { next?.stop(); return }
+          playlistGateway?.stop()
+          playlistGateway = next
+        } else {
+          playbackURL = await playlistGateway?.url(for: remoteURL) ?? remoteURL
+        }
         guard generation == version, selectionVersion == change, !Task.isCancelled else { return }
         installHLS(playbackURL, variant: variant)
         qualityID = id
@@ -338,7 +394,9 @@ import UIKit
         if wantsPlayback { hls?.play() }
       } catch {
         guard generation == version, selectionVersion == change, !Task.isCancelled else { return }
-        settingsError = "That server didn’t return playable media. Your current stream was kept."
+        settingsError = variant?.liveAudio == nil
+          ? "That server didn’t return playable media. Your current stream was kept."
+          : "Couldn’t open both audio and video for that resolution. Your current stream was kept."
       }
       switching = false
       updateTime()
@@ -827,7 +885,7 @@ struct PlaybackSettings: View {
   @Environment(\.dismiss) private var dismiss
 
   private var menuHeight: CGFloat {
-    let rows = max(1, playback.variants.count) + (playback.supportsEdges ? 1 : 0)
+    let rows = max(1, playback.variants.count + playback.unavailableHeights.count) + (playback.supportsEdges ? 1 : 0)
     return min(364, 156 + CGFloat(rows) * 44)
   }
 
@@ -836,6 +894,12 @@ struct PlaybackSettings: View {
       ScrollView {
         VStack(spacing: 0) {
           qualityRow("Automatic", id: nil)
+          if !playback.discovering {
+            ForEach(playback.unavailableHeights, id: \.self) { height in
+              Text("\(String(height))p · Unavailable natively")
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+          }
           ForEach(playback.variants) { variant in
             qualityRow(variant.label + (variant.externalMedia ? " · limit" : ""), id: variant.id)
           }

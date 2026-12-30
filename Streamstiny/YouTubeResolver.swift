@@ -17,23 +17,34 @@ actor YouTubeResolver {
       let videoId: String
     }
     struct Streaming: Decodable, Sendable {
+      struct Format: Decodable, Sendable {
+        let height, width, bitrate, fps, targetDurationSec: Int?
+        let mimeType, url: String?
+      }
       let hlsManifestUrl: String?
+      let dashManifestUrl: String?
+      let adaptiveFormats: [Format]?
     }
     let playabilityStatus: Status?
     let videoDetails: Details?
     let streamingData: Streaming?
+    var heights: Set<Int> {
+      Set((streamingData?.adaptiveFormats ?? []).compactMap(\.height).filter { (1...16384).contains($0) })
+    }
   }
 
-  private enum Client: CaseIterable, Sendable {
-    // Both expose ordinary live HLS without the iOS client's delayed token requirement.
+  private enum Client: Sendable {
     // Client versions follow yt-dlp's public YouTube extractor definitions.
-    case vision, android
+    case vision, android, vr
 
-    var name: String { self == .vision ? "VISIONOS" : "ANDROID" }
-    var version: String { self == .vision ? "1.02" : "21.26.364" }
-    var identifier: String { self == .vision ? "101" : "3" }
+    var name: String { switch self { case .vision: "VISIONOS"; case .android: "ANDROID"; case .vr: "ANDROID_VR" } }
+    var version: String { switch self { case .vision: "1.02"; case .android: "21.26.364"; case .vr: "1.65.10" } }
+    var identifier: String { switch self { case .vision: "101"; case .android: "3"; case .vr: "28" } }
     var userAgent: String {
-      self == .vision
+      if self == .vr {
+        return "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+      }
+      return self == .vision
         ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
         : "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"
     }
@@ -47,6 +58,9 @@ actor YouTubeResolver {
           "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
           "osName": "visionOS", "osVersion": "26.5.23O471",
         ]) { _, new in new }
+      } else if self == .vr {
+        client.merge(["androidSdkVersion": 32, "osName": "Android", "osVersion": "12L",
+          "deviceMake": "Oculus", "deviceModel": "Quest 3"]) { _, new in new }
       } else {
         client.merge(["androidSdkVersion": 30, "osName": "Android", "osVersion": "11"]) {
           _, new in new
@@ -103,20 +117,21 @@ actor YouTubeResolver {
   {
     // Prefer the page's directly supplied live HLS.
     if let page, page.videoDetails?.videoId == videoID,
-      let media = try? await playable(page)
+      let media = try? await playable(page, videoID: videoID, bootstrap: bootstrap, pageHeights: page.heights)
     {
       try Task.checkCancellation()
       return media
     }
     // A slow client must not hold up another client's usable HLS response.
     return try await withThrowingTaskGroup(of: PlaybackMedia.self) { group in
-      for client in Client.allCases {
+      for client in [Client.vision, .android] {
         group.addTask {
           let response = try await self.player(videoID, client: client, bootstrap: bootstrap)
           guard response.videoDetails?.videoId == videoID else {
             throw response.playabilityStatus.map(self.failure) ?? PlaybackFailure.unavailable
           }
-          return try await self.playable(response)
+          return try await self.playable(response, videoID: videoID, bootstrap: bootstrap,
+            pageHeights: page?.videoDetails?.videoId == videoID ? page?.heights ?? [] : [])
         }
       }
       var lastError: Error = PlaybackFailure.unavailable
@@ -200,16 +215,90 @@ actor YouTubeResolver {
     return try decoder.decode(PlayerResponse.self, from: data)
   }
 
-  private func playable(_ response: PlayerResponse) async throws -> PlaybackMedia {
+  private func playable(_ response: PlayerResponse, videoID: String, bootstrap: Bootstrap,
+    pageHeights: Set<Int>) async throws -> PlaybackMedia {
     guard let status = response.playabilityStatus, status.status == "OK" else {
       throw response.playabilityStatus.map(failure) ?? PlaybackFailure.unavailable
     }
-    guard let address = response.streamingData?.hlsManifestUrl, let url = Self.mediaURL(address) else {
-      throw PlaybackFailure.unavailable
+    let dash = response.streamingData?.dashManifestUrl.flatMap(Self.mediaURL)
+    guard let url = response.streamingData?.hlsManifestUrl.flatMap(Self.mediaURL) else {
+      guard let dash else { throw PlaybackFailure.unavailable }
+      var media = PlaybackMedia(dash, variants: try await session.dashVariants(at: dash))
+      media.advertisedHeights = response.heights.union(pageHeights)
+      return media
     }
     let text = String(decoding: try await fetch(URLRequest(url: url)), as: UTF8.self)
     guard text.hasPrefix("#EXTM3U") else { throw PlaybackFailure.unavailable }
-    return PlaybackMedia(url, variants: HLSPlaylist.variants(text, base: url))
+    let variants = HLSPlaylist.variants(text, base: url)
+    var media = PlaybackMedia(url, variants: variants)
+    media.advertisedHeights = response.heights.union(pageHeights)
+    // Keep startup on the first working master. A different client can expose
+    // extra renditions, but adaptive format metadata alone isn't a stream.
+    media.additionalQualities = { [self] in
+      let other = try await player(videoID, client: .vr, bootstrap: bootstrap)
+      guard other.videoDetails?.videoId == videoID, other.playabilityStatus?.status == "OK" else {
+        return ([], [])
+      }
+      let tracks = Self.liveTracks(other)
+      let covered = Set((variants + tracks).map(\.height))
+      if !other.heights.isSubset(of: covered),
+        let manifest = dash ?? other.streamingData?.dashManifestUrl.flatMap(Self.mediaURL),
+        let extra = try? await session.dashVariants(at: manifest) {
+        return (HLSVariant.merging(extra, with: tracks), other.heights)
+      }
+      return (tracks, other.heights)
+    }
+    return media
+  }
+
+  private static func liveTracks(_ response: PlayerResponse) -> [HLSVariant] {
+    guard let formats = response.streamingData?.adaptiveFormats,
+      let audio = formats.first(where: { $0.mimeType == "audio/mp4; codecs=\"mp4a.40.2\"" && $0.url != nil }),
+      let audioURL = audio.url.flatMap(mediaURL), let duration = audio.targetDurationSec, (1...15).contains(duration),
+      let rate = audio.bitrate, rate > 0 else { return [] }
+    return formats.compactMap { format in
+      guard format.mimeType == "video/webm; codecs=\"vp9\"", format.targetDurationSec == duration,
+        let url = format.url.flatMap(mediaURL), let width = format.width, let height = format.height,
+        (1...16384).contains(width), (1...16384).contains(height),
+        let fps = format.fps, (1...240).contains(fps), let bandwidth = format.bitrate,
+        (1...1_000_000_000).contains(bandwidth) else { return nil }
+      return HLSVariant(url: url, width: width, height: height, bandwidth: Double(bandwidth),
+        frameRate: Double(fps), externalMedia: false, codecs: "vp9",
+        liveAudio: .init(url: audioURL, duration: duration, bandwidth: rate))
+    }
+  }
+
+  // Both CDN tracks use the same sequence numbers. Give FFmpeg a rolling
+  // window ending at the observed head, starting two segments behind it.
+  static func liveManifest(_ variant: HLSVariant, head: Int, now: Date) throws -> String {
+    guard let audio = variant.liveAudio, head >= 2 else { throw PlaybackFailure.unavailable }
+    let window = min(12, head)
+    let depth = window * audio.duration
+    let start = ISO8601DateFormatter().string(from: now.addingTimeInterval(-Double(depth)))
+    func template(_ url: URL) throws -> String {
+      guard let query = url.query, !query.isEmpty, url.fragment == nil, !query.contains("$"),
+        mediaURL(url.absoluteString) != nil else { throw PlaybackFailure.unavailable }
+      let escaped = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
+        .replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
+      return """
+        <SegmentTemplate timescale="1" duration="\(audio.duration)" startNumber="\(head - window)" media="\(escaped)&amp;sq=$Number$"/>
+        """
+    }
+    return """
+      <?xml version="1.0"?>
+      <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="dynamic"
+        availabilityStartTime="\(start)" suggestedPresentationDelay="PT\(2 * audio.duration)S" minBufferTime="PT1S" timeShiftBufferDepth="PT\(depth)S">
+      <Period start="PT0S">
+      <AdaptationSet mimeType="video/webm">
+      <Representation id="1" bandwidth="\(Int(variant.bandwidth))" codecs="vp9" width="\(variant.width)" height="\(variant.height)">
+      \(try template(variant.url))
+      </Representation></AdaptationSet>
+      <AdaptationSet mimeType="audio/mp4">
+      <Representation id="2" bandwidth="\(audio.bandwidth)" codecs="mp4a.40.2">
+      \(try template(audio.url))
+      </Representation></AdaptationSet>
+      </Period></MPD>
+      """
   }
 
   private func fetch(_ request: URLRequest) async throws -> Data {

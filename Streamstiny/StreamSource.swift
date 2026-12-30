@@ -90,7 +90,7 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
         key = parts[1].components(separatedBy: "?")[0].trimmingCharacters(
           in: CharacterSet(charactersIn: "/"))
         chosen = platform
-      } else if chosen == .direct || url.pathExtension.lowercased() == "m3u8" {
+      } else if chosen == .direct || ["m3u8", "mpd"].contains(url.pathExtension.lowercased()) {
         chosen = .direct
       } else {
         let path = url.path.split(separator: "/").map(String.init)
@@ -148,7 +148,7 @@ struct StreamSource: Identifiable, Equatable, Codable, Sendable {
     if chosen == .direct {
       guard let url = key == input ? inputURL : URL(string: key),
         url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
-        url.pathExtension.lowercased() == "m3u8"
+        ["m3u8", "mpd"].contains(url.pathExtension.lowercased())
       else { throw SourceError.invalid }
     } else {
       let segments = key.split(separator: "/", omittingEmptySubsequences: false)
