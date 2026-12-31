@@ -15,12 +15,6 @@ enum PlaybackStatus: Equatable {
     guard (0..<3).contains(attempt) else { return nil }
     return pow(2, Double(attempt))
   }
-  // Give a supplemental stream one fresh retry before returning to the main playlist.
-  static func useMasterOnRetry(_ selected: HLSVariant?, master: URL, attempt: Int) -> Bool {
-    guard attempt >= 2, let selected else { return false }
-    if let manifest = selected.trackManifest { return manifest != master }
-    return selected.liveAudio != nil
-  }
   static func recoverable(_ error: Error) -> Bool {
     if error is CancellationError || error is SourceError || error is TwitchFailure { return false }
     if let error = error as? PlaybackFailure {

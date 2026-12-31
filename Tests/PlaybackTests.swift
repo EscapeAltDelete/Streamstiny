@@ -76,17 +76,6 @@ import Foundation
     }
     let external = HLSVariant(url: ranked[1].url, width: 3840, height: 2160, bandwidth: 9000000, frameRate: 60, externalMedia: true)
     precondition(external.playbackURL(master: base) == base, "Keep alternate audio on its master")
-    var split = ranked[1]
-    split.liveAudio = .init(url: base, duration: 5, bandwidth: 128000)
-    precondition(!PlaybackStatus.useMasterOnRetry(split, master: base, attempt: 1))
-    precondition(PlaybackStatus.useMasterOnRetry(split, master: base, attempt: 2))
-    precondition(PlaybackStatus.useMasterOnRetry(split, master: base, attempt: 3))
-    precondition(!PlaybackStatus.useMasterOnRetry(external, master: base, attempt: 2))
-    precondition(!PlaybackStatus.useMasterOnRetry(nil, master: base, attempt: 2))
-    var supplemental = external
-    supplemental.trackManifest = external.url
-    precondition(PlaybackStatus.useMasterOnRetry(supplemental, master: base, attempt: 2))
-    precondition(!PlaybackStatus.useMasterOnRetry(supplemental, master: external.url, attempt: 2))
     try ChatEncodingTests.run()
     try ChatPollTests.run()
     try await ChatUserRosterTests.run()

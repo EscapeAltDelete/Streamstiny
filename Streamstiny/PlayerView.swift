@@ -149,11 +149,7 @@ import UIKit
         choices = try await resolver.variants(at: media.url)
         guard version == generation, !Task.isCancelled else { return }
       }
-      if force, source.provider == .youtube,
-        PlaybackStatus.useMasterOnRetry(preferred, master: media.url, attempt: failures) {
-        qualityID = nil
-        settingsError = "The selected resolution kept failing. Switched to Auto."
-      } else if force, let preferred, let primary = choices, media.additionalQualities != nil,
+      if force, let preferred, let primary = choices, media.additionalQualities != nil,
         !primary.contains(where: { $0.id == preferred.id }) {
         do {
           media = try await media.expanded(with: primary)
@@ -215,10 +211,8 @@ import UIKit
       status = wantsPlayback ? .buffering : .paused
       stall?.cancel()
       stall = nil
-      // Discovery during recovery must not immediately reselect the failed stream.
-      let upgrade = highestQuality && !(force && failures > 0 && source.provider == .youtube && !starting)
-      if choices == nil || (media.additionalQualities != nil && (upgrade || qualityInfoVisible)) {
-        discover(media, version: version, upgrade: upgrade)
+      if choices == nil || (media.additionalQualities != nil && (highestQuality || qualityInfoVisible)) {
+        discover(media, version: version)
       }
       updateTime()
     } catch is CancellationError { if version == generation { status = .paused } }
@@ -258,7 +252,7 @@ import UIKit
     hls?.start()
   }
 
-  private func discover(_ media: PlaybackMedia, version: Int, upgrade: Bool = false) {
+  private func discover(_ media: PlaybackMedia, version: Int) {
     discovering = true
     let change = selectionVersion
     discovery = Task { [weak self] in
@@ -273,7 +267,7 @@ import UIKit
         guard generation == version, !Task.isCancelled else { return }
         self.media = expanded
         variants = expanded.variants ?? choices
-        if upgrade, change == selectionVersion { selectPreferredQuality() }
+        if change == selectionVersion { selectPreferredQuality() }
       } catch {
         guard generation == version, !Task.isCancelled else { return }
         settingsError = "Couldn’t load resolutions."
@@ -292,7 +286,7 @@ import UIKit
     nextBitrateCheck = 0
     nextBufferCheck = 0
     if changedQuality {
-      if let media, media.additionalQualities != nil, !discovering { discover(media, version: generation, upgrade: true) }
+      if let media, media.additionalQualities != nil, !discovering { discover(media, version: generation) }
       else { selectPreferredQuality() }
     }
     updateTime()
