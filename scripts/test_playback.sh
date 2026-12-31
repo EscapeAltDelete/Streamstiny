@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-sources=(Streamstiny/{ChatModels,ChatProtocol,HLSPlaylist,TwitchAdPlaylist,PlaylistGateway,StreamSource,PlaybackResolver,PlaybackControls,PlaybackStatus,YouTubeResolver,TwitchResolver}.swift)
+sources=(Streamstiny/{ChatModels,ChatProtocol,HLSPlaylist,TwitchAdPlaylist,PlaylistGateway,StreamSource,PlaybackResolver,PlaybackControls,PlaybackStatus,YouTubeResolver,YouTubeNSolver,TwitchResolver}.swift)
 sources+=(Streamstiny/{ChatAssets,ChatAssetLoader,ChatImageFormat,ChatHTML,ChatLinks,EmoteStore,AssetDownloadQueue,ChatComposer,ChatUserRoster}.swift)
 output="${RUNNER_TEMP:-/tmp}/streamstiny-regression-tests"
 # This executable is always built from scratch. Parse the module once instead

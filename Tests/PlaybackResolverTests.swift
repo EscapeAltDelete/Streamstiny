@@ -353,6 +353,31 @@ enum PlaybackResolverTests {
     }
 
     let player = #"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/master.m3u8"}}"#
+    let dual = player.replacingOccurrences(of: #""hlsManifestUrl""#,
+      with: #""dashManifestUrl":"https://manifest.googlevideo.com/live.mpd","hlsManifestUrl""#)
+    let liveMPD = """
+      <MPD><Period>
+      <AdaptationSet mimeType="audio/mp4"><Representation bandwidth="128000"/></AdaptationSet>
+      <AdaptationSet mimeType="video/webm" codecs="vp9" frameRate="60">
+      <Representation width="3840" height="2160" bandwidth="18000000"/>
+      </AdaptationSet></Period></MPD>
+      """
+    let manifestKey = "manifest.googlevideo.com/live.mpd"
+    for status in [200, 503] {
+      let fresh = PlaybackResolver(configuration: config)
+      PlaybackProtocol.prepare(["www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + dual),
+        "manifest.googlevideo.com/master.m3u8": (status, master), manifestKey: (200, liveMPD)])
+      let initial = try await fresh.resolve(StreamSource(provider: .youtube, key: "video"))
+      if status == 200 {
+        precondition(PlaybackProtocol.count == 2 && initial.variants?.first?.height == 720)
+      } else {
+        precondition(initial.url.path == "/live.mpd" && initial.variants?.first?.height == 2160)
+      }
+      let discovered = try await initial.expanded(with: initial.variants ?? [])
+      precondition(discovered.variants?.first?.trackManifest?.path == "/live.mpd")
+      precondition(discovered.variants?.map(\.height) == (status == 200 ? [2160, 720] : [2160]))
+      precondition(PlaybackProtocol.count == 3, "A complete 4K MPD needs no extra player requests")
+    }
     PlaybackProtocol.prepare(["www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + player), "manifest.googlevideo.com/master.m3u8": (200, master)])
     let youtube = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
     precondition(youtube.variants?.count == 1 && PlaybackProtocol.count == 2)
@@ -368,15 +393,12 @@ enum PlaybackResolverTests {
     let expanded = try await youtube.expanded(with: youtube.variants ?? [])
     precondition(expanded.variants?.map(\.height) == [2160, 720] && expanded.advertisedHeights == [2160, 1440])
     precondition(expanded.variants?.first?.liveAudio?.url.path == "/audio" && PlaybackProtocol.count == 1)
-    let directEndpoint = "www.youtube.com/youtubei/v1/player:3"
     let avcOnly = #"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"adaptiveFormats":[{"height":720}]}}"#
-    PlaybackProtocol.prepare([endpoint: (200, avcOnly), directEndpoint: (200, adaptive)])
-    let recovered = try await youtube.expanded(with: youtube.variants ?? [])
-    precondition(recovered.variants == expanded.variants && PlaybackProtocol.count == 2,
-      "An AVC-only VR response must not hide direct Android live tracks")
+    // A client response whose audio is off-CDN or whose video id does not match
+    // must never contribute a track, however good its video rendition looks.
     for rejected in [adaptive.replacingOccurrences(of: "cdn.googlevideo.com/audio", with: "example.com/audio"),
       adaptive.replacingOccurrences(of: #""videoId":"video""#, with: #""videoId":"other""#)] {
-      PlaybackProtocol.prepare([endpoint: (200, avcOnly), directEndpoint: (200, rejected)])
+      PlaybackProtocol.prepare([endpoint: (200, rejected)])
       let limited = try await youtube.expanded(with: youtube.variants ?? [])
       precondition(limited.variants == youtube.variants, "Never offer video without its matching broadcast and audio")
     }
@@ -389,6 +411,31 @@ enum PlaybackResolverTests {
     let refreshed = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
     precondition(refreshed.variants?.count == 1 && PlaybackProtocol.count == 4,
       "After both cached clients fail, refresh the watch page once and use its live manifest")
+
+    // The tv client is the source of the long-lived 4K renditions, and it needs
+    // the watch page's player script for its timestamp. These open tv URLs need
+    // no solver, so the CLI bundle still exercises the whole path: the script is
+    // downloaded for the timestamp, the tv client is asked, and its tracks are
+    // merged into the master. Locked-n rewriting runs against the real solver
+    // end to end; a locked n it cannot rewrite is dropped, never served.
+    PlaybackProtocol.prepare(["www.youtube.com/youtubei/v1/player:101": (403, ""),
+      "www.youtube.com/youtubei/v1/player:3": (403, ""),
+      "www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + player
+        + #","PLAYER_JS_URL":"/s/player/test/base.js""#),
+      "manifest.googlevideo.com/master.m3u8": (200, master)])
+    let withScript = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
+    precondition(PlaybackProtocol.count == 4, "A stale cached session must refresh the page before the tv path can run")
+    let scriptBody = #"function base() { signatureTimestamp: 12345678 }"#
+    let tvOpen = #"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"adaptiveFormats":[{"mimeType":"video/webm; codecs=\"vp9\"","url":"https://cdn.googlevideo.com/video?live=1","width":3840,"height":2160,"fps":60,"bitrate":18000000,"targetDurationSec":5},{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","url":"https://cdn.googlevideo.com/audio?live=1","bitrate":144000,"targetDurationSec":5}]}}"#
+    PlaybackProtocol.prepare(["www.youtube.com/youtubei/v1/player:28": (200, avcOnly),
+      "www.youtube.com/s/player/test/base.js": (200, scriptBody),
+      "www.youtube.com/youtubei/v1/player:7": (200, tvOpen)])
+    let tele = try await withScript.expanded(with: withScript.variants ?? [])
+    let served = tele.variants ?? []
+    precondition(served.map(\.height) == [2160, 720] && served.allSatisfy { !$0.url.absoluteString.contains("n=") }
+      && PlaybackProtocol.count == 3,
+      "The tv client must be asked with the script timestamp and its open tracks merged into the master")
+    precondition(served.first?.liveAudio?.url.path == "/audio")
 
     // Cancellation may finish URLProtocol callbacks after the task returns; test it last.
     PlaybackProtocol.prepare(["video.example/master.m3u8": (200, master)])

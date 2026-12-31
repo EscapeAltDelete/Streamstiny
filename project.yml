@@ -30,8 +30,14 @@ targets:
     platform: iOS
     sources:
       - path: Streamstiny
-        excludes: [ChatRenderer.js]
+        excludes: [ChatRenderer.js, meriyah.umd.min.js, astring.min.js, yt.solver.core.js]
       - path: Streamstiny/ChatRenderer.js
+        buildPhase: resources
+      - path: Streamstiny/meriyah.umd.min.js
+        buildPhase: resources
+      - path: Streamstiny/astring.min.js
+        buildPhase: resources
+      - path: Streamstiny/yt.solver.core.js
         buildPhase: resources
     dependencies:
       - package: KSPlayer

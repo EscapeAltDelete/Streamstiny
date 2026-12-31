@@ -1,11 +1,15 @@
 import Foundation
 
 // Resolve on the viewing device: signed Google Video URLs can be tied to its connection.
-// Only read the player script's timestamp; no JavaScript runtime or signature deciphering.
+// The long-lived tv_samsung URLs carry locked n-parameters; the bundled solver
+// deciphers them by running YouTube's own web player script.
 actor YouTubeResolver {
   private struct Bootstrap: Sendable {
     let visitor: String?
     let timestamp: Int?
+    // The watch page's web player script. tv_samsung requests and the n-solver
+    // both need it, but downloading it must never slow startup.
+    let scriptURL: URL?
     let created = Date()
   }
 
@@ -34,23 +38,38 @@ actor YouTubeResolver {
   }
 
   private enum Client: Sendable {
-    // Recent Android responses can list VP9 without direct segment URLs.
-    // Keep the older direct format request out of the startup race.
-    case vision, android, androidDirect, vr
+    case vision, android, vr, tvSamsung
 
-    var name: String { switch self { case .vision: "VISIONOS"; case .android, .androidDirect: "ANDROID"; case .vr: "ANDROID_VR" } }
+    var name: String {
+      switch self {
+      case .vision: "VISIONOS"
+      case .android: "ANDROID"
+      case .vr: "ANDROID_VR"
+      case .tvSamsung: "TVHTML5"
+      }
+    }
     var version: String {
       switch self {
       case .vision: "1.02"
       case .android: "21.26.364"
-      case .androidDirect: "20.10.38"
       case .vr: "1.65.10"
+      case .tvSamsung: "5.20260707"
       }
     }
-    var identifier: String { switch self { case .vision: "101"; case .android, .androidDirect: "3"; case .vr: "28" } }
+    var identifier: String {
+      switch self {
+      case .vision: "101"
+      case .android: "3"
+      case .vr: "28"
+      case .tvSamsung: "7"
+      }
+    }
     var userAgent: String {
       if self == .vr {
         return "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+      }
+      if self == .tvSamsung {
+        return "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
       }
       return self == .vision
         ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
@@ -69,6 +88,10 @@ actor YouTubeResolver {
       } else if self == .vr {
         client.merge(["androidSdkVersion": 32, "osName": "Android", "osVersion": "12L",
           "deviceMake": "Oculus", "deviceModel": "Quest 3"]) { _, new in new }
+      } else if self == .tvSamsung {
+        client.merge(["deviceMake": "Samsung", "deviceModel": "UKS9800", "osName": "Tizen", "osVersion": "2.4.0"]) {
+          _, new in new
+        }
       } else {
         client.merge(["androidSdkVersion": 30, "osName": "Android", "osVersion": "11"]) {
           _, new in new
@@ -79,13 +102,18 @@ actor YouTubeResolver {
   }
 
   private let session: URLSession
+  private let solver = YouTubeNSolver()
   private let decoder = JSONDecoder()
   private static let playerAssignment = try! NSRegularExpression(
     pattern: #"(?:ytInitialPlayerResponse\s*=|window\s*\[\s*["']ytInitialPlayerResponse["']\s*\]\s*=)\s*(\{)"#)
   private static let signatureTimestamp = try! NSRegularExpression(
-    pattern: #"signatureTimestamp\s*[:=]\s*(\d{5,6})"#)
+    pattern: #"signatureTimestamp\s*[:=]\s*(\d{7,9})"#)
+  private static let lockedNParam = try! NSRegularExpression(pattern: #"([?&])n=[^&]*"#)
   private var bootstrap: Bootstrap?
   private var scriptTimestamp: (url: URL, value: Int)?
+  // One cached copy of the player script per resolver; it is megabytes, so
+  // only playback that actually needs it ever downloads it.
+  private var script: (url: URL, content: String)?
 
   init(session: URLSession) {
     self.session = session
@@ -163,27 +191,31 @@ actor YouTubeResolver {
     let visitor = client?["visitorData"] as? String
     let script = PlaybackResolver.jsonString(in: html, named: "PLAYER_JS_URL")
       ?? PlaybackResolver.jsonString(in: html, named: "jsUrl")
+    let scriptURL: URL? = script.flatMap({ URL(string: $0, relativeTo: url)?.absoluteURL }).flatMap { candidate in
+      guard candidate.scheme == "https", candidate.host == "www.youtube.com",
+        candidate.path.hasPrefix("/s/player/"), candidate.pathExtension == "js"
+      else { return nil }
+      return candidate
+    }
     var timestamp: Int?
+    // Only a page without its own HLS ever reaches the client race, and only
+    // that race needs a timestamp at startup.
     let suppliedMedia = player?.streamingData?.hlsManifestUrl != nil
-    if !suppliedMedia, player?.videoDetails != nil,
-      let script, let url = URL(string: script, relativeTo: url)?.absoluteURL,
-      url.scheme == "https", url.host == "www.youtube.com",
-      url.path.hasPrefix("/s/player/"), url.pathExtension == "js"
-    {
-      if let cached = scriptTimestamp, cached.url == url {
+    if !suppliedMedia, player?.videoDetails != nil, let scriptURL {
+      if let cached = scriptTimestamp, cached.url == scriptURL {
         timestamp = cached.value
       } else {
         do {
-          let text = String(decoding: try await fetch(URLRequest(url: url)), as: UTF8.self)
+          let text = String(decoding: try await fetch(URLRequest(url: scriptURL)), as: UTF8.self)
           timestamp = Self.timestamp(in: text)
-          if let timestamp { scriptTimestamp = (url, timestamp) }
+          if let timestamp { scriptTimestamp = (scriptURL, timestamp) }
         } catch {
           try Task.checkCancellation()
           // Some public HLS responses do not need a script timestamp.
         }
       }
     }
-    return (player, Bootstrap(visitor: visitor, timestamp: timestamp))
+    return (player, Bootstrap(visitor: visitor, timestamp: timestamp, scriptURL: scriptURL))
   }
 
   private func pagePlayer(in html: String) -> PlayerResponse? {
@@ -229,64 +261,129 @@ actor YouTubeResolver {
       throw response.playabilityStatus.map(failure) ?? PlaybackFailure.unavailable
     }
     let dash = response.streamingData?.dashManifestUrl.flatMap(Self.mediaURL)
-    guard let url = response.streamingData?.hlsManifestUrl.flatMap(Self.mediaURL) else {
-      guard let dash else { throw PlaybackFailure.unavailable }
+    let advertised = response.heights.union(pageHeights)
+    let url: URL
+    let text: String
+    do {
+      guard let hls = response.streamingData?.hlsManifestUrl.flatMap(Self.mediaURL) else {
+        throw PlaybackFailure.unavailable
+      }
+      url = hls
+      text = String(decoding: try await fetch(URLRequest(url: hls)), as: UTF8.self)
+      guard text.hasPrefix("#EXTM3U") else { throw PlaybackFailure.unavailable }
+    } catch {
+      try Task.checkCancellation()
+      guard let dash else { throw error }
       var media = PlaybackMedia(dash, variants: try await session.dashVariants(at: dash))
-      media.advertisedHeights = response.heights.union(pageHeights)
+      media.advertisedHeights = advertised
       return media
     }
-    let text = String(decoding: try await fetch(URLRequest(url: url)), as: UTF8.self)
-    guard text.hasPrefix("#EXTM3U") else { throw PlaybackFailure.unavailable }
     let variants = HLSPlaylist.variants(text, base: url)
     var media = PlaybackMedia(url, variants: variants)
-    let advertised = response.heights.union(pageHeights)
     media.advertisedHeights = advertised
     // Keep startup on the first working master. A different client can expose
     // extra renditions, but adaptive format metadata alone isn't a stream.
     media.additionalQualities = { [self] in
-      let other = try await player(videoID, client: .vr, bootstrap: bootstrap)
-      guard other.videoDetails?.videoId == videoID, other.playabilityStatus?.status == "OK" else {
-        return ([], [])
+      // Prefer the provider's synchronized MPD over constructing a live window.
+      // Some broadcasts supply it without listing any adaptive format heights.
+      var manifestTracks: [HLSVariant] = []
+      if let dash {
+        manifestTracks = (try? await session.dashVariants(at: dash)) ?? []
+        try Task.checkCancellation()
+        if manifestTracks.contains(where: { $0.height >= 2160 }),
+          advertised.isSubset(of: (variants + manifestTracks).map(\.height)) {
+          return (manifestTracks, advertised)
+        }
       }
-      var tracks = Self.liveTracks(other)
+      let other: PlayerResponse
+      do {
+        other = try await player(videoID, client: .vr, bootstrap: bootstrap)
+      } catch {
+        try Task.checkCancellation()
+        guard !manifestTracks.isEmpty else { throw error }
+        return (manifestTracks, advertised)
+      }
+      guard other.videoDetails?.videoId == videoID, other.playabilityStatus?.status == "OK" else {
+        return (manifestTracks, advertised)
+      }
       var heights = advertised.union(other.heights)
+      if let alternate = other.streamingData?.dashManifestUrl.flatMap(Self.mediaURL), alternate != dash,
+        let extra = try? await session.dashVariants(at: alternate) {
+        manifestTracks = HLSVariant.merging(manifestTracks, with: extra)
+      }
+      try Task.checkCancellation()
+      let live = Self.liveTracks(other)
+      var tracks = HLSVariant.merging(manifestTracks, with: live)
       // Some broadcasts return only AVC to VR, even when the watch page lists
       // VP9. A cached session may have no page metadata at all.
       let highest = (variants + tracks).map(\.height).max() ?? 0
-      if tracks.isEmpty || heights.contains(where: { $0 > highest }) {
+      if live.isEmpty || heights.contains(where: { $0 > highest }) {
         try Task.checkCancellation()
-        if let direct = try? await player(videoID, client: .androidDirect, bootstrap: bootstrap),
-          direct.videoDetails?.videoId == videoID, direct.playabilityStatus?.status == "OK" {
-          tracks = HLSVariant.merging(tracks, with: Self.liveTracks(direct))
-          heights.formUnion(direct.heights)
+        // tv_samsung serves the longest-lived URLs of any client; every one
+        // carries a locked n that the solver rewrites before it is offered.
+        if let samsung = try? await self.samsungTracks(videoID, bootstrap: bootstrap),
+          !samsung.tracks.isEmpty
+        {
+          tracks = HLSVariant.merging(tracks, with: samsung.tracks)
+          heights.formUnion(samsung.heights)
         }
         try Task.checkCancellation()
-      }
-      if !heights.isSubset(of: (variants + tracks).map(\.height)),
-        let manifest = dash ?? other.streamingData?.dashManifestUrl.flatMap(Self.mediaURL),
-        let extra = try? await session.dashVariants(at: manifest) {
-        return (HLSVariant.merging(extra, with: tracks), heights)
       }
       return (tracks, heights)
     }
     return media
   }
 
-  private static func liveTracks(_ response: PlayerResponse) -> [HLSVariant] {
+  // With a decipher map, every locked n must be rewritten before the track is
+  // offered; a locked n that stayed locked is a dead 403 URL.
+  private static func liveTracks(_ response: PlayerResponse, deciphered: [String: String]? = nil) -> [HLSVariant] {
     guard let formats = response.streamingData?.adaptiveFormats,
       let audio = formats.first(where: { $0.mimeType == "audio/mp4; codecs=\"mp4a.40.2\"" && $0.url != nil }),
-      let audioURL = audio.url.flatMap(mediaURL), let duration = audio.targetDurationSec, (1...15).contains(duration),
-      let rate = audio.bitrate, rate > 0 else { return [] }
+      let audioURL = audio.url.flatMap({ openURL($0, deciphered) }), let duration = audio.targetDurationSec,
+      (1...15).contains(duration), let rate = audio.bitrate, rate > 0
+    else { return [] }
     return formats.compactMap { format in
       guard format.mimeType == "video/webm; codecs=\"vp9\"", format.targetDurationSec == duration,
-        let url = format.url.flatMap(mediaURL), let width = format.width, let height = format.height,
-        (1...16384).contains(width), (1...16384).contains(height),
+        let url = format.url.flatMap({ openURL($0, deciphered) }), let width = format.width,
+        let height = format.height, (1...16384).contains(width), (1...16384).contains(height),
         let fps = format.fps, (1...240).contains(fps), let bandwidth = format.bitrate,
-        (1...1_000_000_000).contains(bandwidth) else { return nil }
+        (1...1_000_000_000).contains(bandwidth)
+      else { return nil }
       return HLSVariant(url: url, width: width, height: height, bandwidth: Double(bandwidth),
         frameRate: Double(fps), externalMedia: false, codecs: "vp9",
         liveAudio: .init(url: audioURL, duration: duration, bandwidth: rate))
     }
+  }
+
+  // tv_samsung answers with the longest-lived URLs of any client, but its
+  // n-parameters stay locked until the web player script deciphers them, and
+  // the request itself comes back UNPLAYABLE without that script's timestamp.
+  private func samsungTracks(_ videoID: String, bootstrap: Bootstrap)
+    async throws -> (tracks: [HLSVariant], heights: Set<Int>)
+  {
+    guard let scriptURL = bootstrap.scriptURL else { return ([], []) }
+    let script = try await scriptContent(scriptURL)
+    guard let timestamp = Self.timestamp(in: script) ?? bootstrap.timestamp else { return ([], []) }
+    let tv = try await player(videoID, client: .tvSamsung,
+      bootstrap: Bootstrap(visitor: bootstrap.visitor, timestamp: timestamp, scriptURL: scriptURL))
+    guard tv.videoDetails?.videoId == videoID, tv.playabilityStatus?.status == "OK" else {
+      return ([], [])
+    }
+    // One solver call rewrites every locked n: the shared audio track plus
+    // each VP9 rendition.
+    var challenges: [String] = []
+    for address in (tv.streamingData?.adaptiveFormats ?? []).compactMap(\.url) {
+      if let locked = Self.lockedN(address), !challenges.contains(locked) { challenges.append(locked) }
+    }
+    let deciphered = try await solver.decipher(challenges, player: script, scriptURL: scriptURL)
+    return (Self.liveTracks(tv, deciphered: challenges.isEmpty ? nil : deciphered), tv.heights)
+  }
+
+  private func scriptContent(_ url: URL) async throws -> String {
+    if let cached = script, cached.url == url { return cached.content }
+    let text = String(decoding: try await fetch(URLRequest(url: url)), as: UTF8.self)
+    script = (url, text)
+    return text
   }
 
   // Both CDN tracks use the same sequence numbers. Give FFmpeg a rolling
@@ -353,6 +450,31 @@ actor YouTubeResolver {
       let range = Range(match.range(at: 1), in: script)
     else { return nil }
     return Int(script[range])
+  }
+
+  // A locked n stays dead until the solver rewrites it; open URLs pass
+  // through untouched. Only the n value changes: every other byte of a
+  // working googlevideo URL must stay identical or the CDN rejects it.
+  private static func openURL(_ address: String, _ deciphered: [String: String]?) -> URL? {
+    guard let deciphered, let locked = lockedN(address) else { return mediaURL(address) }
+    guard let value = deciphered[locked], let swapped = swappedN(address, value) else { return nil }
+    return mediaURL(swapped)
+  }
+
+  private static func lockedN(_ address: String) -> String? {
+    guard let url = URL(string: address),
+      let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+    else { return nil }
+    return items.first(where: { $0.name == "n" })?.value
+  }
+
+  private static func swappedN(_ address: String, _ value: String) -> String? {
+    guard let match = lockedNParam.firstMatch(in: address, range: NSRange(address.startIndex..., in: address)),
+      let full = Range(match.range, in: address), let delimiter = Range(match.range(at: 1), in: address)
+    else { return nil }
+    var swapped = address
+    swapped.replaceSubrange(full, with: String(address[delimiter]) + "n=" + value)
+    return swapped
   }
 
 }
