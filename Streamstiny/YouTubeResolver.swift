@@ -257,7 +257,7 @@ actor YouTubeResolver {
         try Task.checkCancellation()
         if let direct = try? await player(videoID, client: .androidDirect, bootstrap: bootstrap),
           direct.videoDetails?.videoId == videoID, direct.playabilityStatus?.status == "OK" {
-          tracks = HLSVariant.merging(tracks, with: Self.liveTracks(direct, manualOnly: true))
+          tracks = HLSVariant.merging(tracks, with: Self.liveTracks(direct))
           heights.formUnion(direct.heights)
         }
         try Task.checkCancellation()
@@ -272,7 +272,7 @@ actor YouTubeResolver {
     return media
   }
 
-  private static func liveTracks(_ response: PlayerResponse, manualOnly: Bool = false) -> [HLSVariant] {
+  private static func liveTracks(_ response: PlayerResponse) -> [HLSVariant] {
     guard let formats = response.streamingData?.adaptiveFormats,
       let audio = formats.first(where: { $0.mimeType == "audio/mp4; codecs=\"mp4a.40.2\"" && $0.url != nil }),
       let audioURL = audio.url.flatMap(mediaURL), let duration = audio.targetDurationSec, (1...15).contains(duration),
@@ -285,7 +285,7 @@ actor YouTubeResolver {
         (1...1_000_000_000).contains(bandwidth) else { return nil }
       return HLSVariant(url: url, width: width, height: height, bandwidth: Double(bandwidth),
         frameRate: Double(fps), externalMedia: false, codecs: "vp9",
-        liveAudio: .init(url: audioURL, duration: duration, bandwidth: rate), manualOnly: manualOnly)
+        liveAudio: .init(url: audioURL, duration: duration, bandwidth: rate))
     }
   }
 

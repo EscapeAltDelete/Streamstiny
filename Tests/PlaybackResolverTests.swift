@@ -372,10 +372,8 @@ enum PlaybackResolverTests {
     let avcOnly = #"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"video"},"streamingData":{"adaptiveFormats":[{"height":720}]}}"#
     PlaybackProtocol.prepare([endpoint: (200, avcOnly), directEndpoint: (200, adaptive)])
     let recovered = try await youtube.expanded(with: youtube.variants ?? [])
-    precondition(recovered.variants?.map(\.height) == [2160, 720] && PlaybackProtocol.count == 2,
+    precondition(recovered.variants == expanded.variants && PlaybackProtocol.count == 2,
       "An AVC-only VR response must not hide direct Android live tracks")
-    precondition(recovered.variants?.map(\.manualOnly) == [true, false])
-    precondition(expanded.variants?.first?.manualOnly == false)
     for rejected in [adaptive.replacingOccurrences(of: "cdn.googlevideo.com/audio", with: "example.com/audio"),
       adaptive.replacingOccurrences(of: #""videoId":"video""#, with: #""videoId":"other""#)] {
       PlaybackProtocol.prepare([endpoint: (200, avcOnly), directEndpoint: (200, rejected)])

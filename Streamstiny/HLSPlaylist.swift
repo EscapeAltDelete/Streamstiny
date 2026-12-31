@@ -16,7 +16,6 @@ struct HLSVariant: Identifiable, Equatable, Sendable {
     let bandwidth: Int
   }
   var liveAudio: LiveAudio?
-  var manualOnly = false
   var isSource: Bool { width == 0 && height == 0 }
   var isPortrait: Bool { height > width }
   var id: String { "\(width)x\(height):\(Int(frameRate.rounded())):\(externalMedia):\(codecs)" }
@@ -30,7 +29,6 @@ struct HLSVariant: Identifiable, Equatable, Sendable {
     else { suffix = "" }
     return "\(min(width, height))p" + (isPortrait ? " · Portrait" : "")
       + (frameRate > 30 ? " · \(Int(frameRate.rounded())) fps" : "") + suffix
-      + (manualOnly ? " · Experimental" : "")
   }
   func playbackURL(master: URL) -> URL { trackManifest ?? (externalMedia ? master : url) }
 

@@ -165,7 +165,7 @@ import UIKit
       var edgeURL: URL?
       var variant: HLSVariant?
       if highestQuality, !force || starting {
-        variant = variants.first { !$0.manualOnly }
+        variant = variants.first
         qualityID = variant?.id
       }
       if force, qualityID != nil {
@@ -309,7 +309,7 @@ import UIKit
   }
 
   private func selectPreferredQuality() {
-    guard highestQuality, let best = variants.first(where: { !$0.manualOnly }), !loading, !switching else { return }
+    guard highestQuality, let best = variants.first, !loading, !switching else { return }
     chooseQuality(best.id, edge: edge)
   }
 
@@ -493,13 +493,6 @@ import UIKit
 
   private func recoverFailure(verifyEnd: Bool = false) {
     guard retry == nil, !loading, !switching, wantsPlayback, !Task.isCancelled else { return }
-    // Direct YouTube tracks can stop serving segments mid-stream. Return
-    // to the original master instead of repeatedly selecting the failed URL.
-    if variants.contains(where: { $0.id == qualityID && $0.manualOnly }) {
-      chooseQuality(nil)
-      settingsError = "Experimental playback stopped. Returning to Automatic."
-      return
-    }
     healthySince = nil
     if waitingForAds, let gateway = playlistGateway, let source, let media {
       let version = generation
