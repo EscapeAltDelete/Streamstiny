@@ -87,7 +87,12 @@ actor YouTubeNSolver {
     guard let url = Bundle.main.url(forResource: name, withExtension: "js"),
       let source = try? String(contentsOf: url, encoding: .utf8)
     else { throw SolverError(reason: "missing bundled \(name).js") }
-    guard let value = context.evaluateScript(source), value.toBool() else {
+    // evaluateScript only returns nil when the script throws. The UMD
+    // bundles complete as undefined (astring's IIFE returns nothing, and
+    // the core ends in a var declaration), so a loaded script's value is
+    // present but not necessarily truthy — checking truthiness rejected
+    // every bundle and silently dropped every deciphered 4K track.
+    guard context.evaluateScript(source) != nil else {
       throw SolverError(reason: "\(name).js failed to load")
     }
   }
