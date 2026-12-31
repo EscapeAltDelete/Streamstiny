@@ -34,19 +34,27 @@ actor YouTubeResolver {
   }
 
   private enum Client: Sendable {
-    // Client versions follow yt-dlp's public YouTube extractor definitions.
-    case vision, android, vr
+    // Recent Android responses can list VP9 without direct segment URLs.
+    // Keep the older direct format request out of the startup race.
+    case vision, android, androidDirect, vr
 
-    var name: String { switch self { case .vision: "VISIONOS"; case .android: "ANDROID"; case .vr: "ANDROID_VR" } }
-    var version: String { switch self { case .vision: "1.02"; case .android: "21.26.364"; case .vr: "1.65.10" } }
-    var identifier: String { switch self { case .vision: "101"; case .android: "3"; case .vr: "28" } }
+    var name: String { switch self { case .vision: "VISIONOS"; case .android, .androidDirect: "ANDROID"; case .vr: "ANDROID_VR" } }
+    var version: String {
+      switch self {
+      case .vision: "1.02"
+      case .android: "21.26.364"
+      case .androidDirect: "20.10.38"
+      case .vr: "1.65.10"
+      }
+    }
+    var identifier: String { switch self { case .vision: "101"; case .android, .androidDirect: "3"; case .vr: "28" } }
     var userAgent: String {
       if self == .vr {
         return "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
       }
       return self == .vision
         ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-        : "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"
+        : "com.google.android.youtube/\(version) (Linux; U; Android 11) gzip"
     }
     var context: [String: Any] {
       var client: [String: Any] = [
@@ -231,7 +239,8 @@ actor YouTubeResolver {
     guard text.hasPrefix("#EXTM3U") else { throw PlaybackFailure.unavailable }
     let variants = HLSPlaylist.variants(text, base: url)
     var media = PlaybackMedia(url, variants: variants)
-    media.advertisedHeights = response.heights.union(pageHeights)
+    let advertised = response.heights.union(pageHeights)
+    media.advertisedHeights = advertised
     // Keep startup on the first working master. A different client can expose
     // extra renditions, but adaptive format metadata alone isn't a stream.
     media.additionalQualities = { [self] in
@@ -239,19 +248,31 @@ actor YouTubeResolver {
       guard other.videoDetails?.videoId == videoID, other.playabilityStatus?.status == "OK" else {
         return ([], [])
       }
-      let tracks = Self.liveTracks(other)
-      let covered = Set((variants + tracks).map(\.height))
-      if !other.heights.isSubset(of: covered),
+      var tracks = Self.liveTracks(other)
+      var heights = advertised.union(other.heights)
+      // Some broadcasts return only AVC to VR, even when the watch page lists
+      // VP9. A cached session may have no page metadata at all.
+      let highest = (variants + tracks).map(\.height).max() ?? 0
+      if tracks.isEmpty || heights.contains(where: { $0 > highest }) {
+        try Task.checkCancellation()
+        if let direct = try? await player(videoID, client: .androidDirect, bootstrap: bootstrap),
+          direct.videoDetails?.videoId == videoID, direct.playabilityStatus?.status == "OK" {
+          tracks = HLSVariant.merging(tracks, with: Self.liveTracks(direct, manualOnly: true))
+          heights.formUnion(direct.heights)
+        }
+        try Task.checkCancellation()
+      }
+      if !heights.isSubset(of: (variants + tracks).map(\.height)),
         let manifest = dash ?? other.streamingData?.dashManifestUrl.flatMap(Self.mediaURL),
         let extra = try? await session.dashVariants(at: manifest) {
-        return (HLSVariant.merging(extra, with: tracks), other.heights)
+        return (HLSVariant.merging(extra, with: tracks), heights)
       }
-      return (tracks, other.heights)
+      return (tracks, heights)
     }
     return media
   }
 
-  private static func liveTracks(_ response: PlayerResponse) -> [HLSVariant] {
+  private static func liveTracks(_ response: PlayerResponse, manualOnly: Bool = false) -> [HLSVariant] {
     guard let formats = response.streamingData?.adaptiveFormats,
       let audio = formats.first(where: { $0.mimeType == "audio/mp4; codecs=\"mp4a.40.2\"" && $0.url != nil }),
       let audioURL = audio.url.flatMap(mediaURL), let duration = audio.targetDurationSec, (1...15).contains(duration),
@@ -264,7 +285,7 @@ actor YouTubeResolver {
         (1...1_000_000_000).contains(bandwidth) else { return nil }
       return HLSVariant(url: url, width: width, height: height, bandwidth: Double(bandwidth),
         frameRate: Double(fps), externalMedia: false, codecs: "vp9",
-        liveAudio: .init(url: audioURL, duration: duration, bandwidth: rate))
+        liveAudio: .init(url: audioURL, duration: duration, bandwidth: rate), manualOnly: manualOnly)
     }
   }
 
