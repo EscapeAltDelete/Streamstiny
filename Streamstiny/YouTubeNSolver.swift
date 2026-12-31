@@ -26,13 +26,16 @@ actor YouTubeNSolver {
     }
     """
 
-  private var context: JSContext?
+  // The function retains its context. Pass the player as data so JavaScriptCore
+  // never has to compile a new wrapper containing the entire script.
+  private var entryPoint: JSValue?
   private var preprocessed: (url: String, player: String)?
 
   func decipher(_ challenges: [String], player script: String, scriptURL: URL) async throws -> [String: String] {
     try Task.checkCancellation()
     guard !challenges.isEmpty else { return [:] }
-    let context = try runtime()
+    let solve = try runtime()
+    try Task.checkCancellation()
     let key = scriptURL.absoluteString
     var input: [String: Any] = ["requests": [["type": "n", "challenges": challenges]]]
     if let cached = preprocessed, cached.url == key {
@@ -43,11 +46,13 @@ actor YouTubeNSolver {
       input["player"] = script
       input["output_preprocessed"] = true
     }
-    let response = try evaluate(context, input)
+    guard let response = solve.call(withArguments: [input])?.toDictionary() as? [String: Any] else {
+      throw SolverError(reason: "the solver returned no readable result")
+    }
     guard response["type"] as? String == "result",
       let responses = response["responses"] as? [[String: Any]],
       let first = responses.first, first["type"] as? String == "result",
-      let data = first["data"] as? [String: String]
+      let data = first["data"] as? [String: Any]
     else {
       throw SolverError(reason: response["message"] as? String ?? "unexpected solver response")
     }
@@ -59,13 +64,13 @@ actor YouTubeNSolver {
     // drops any track whose locked n stayed locked.
     var decoded: [String: String] = [:]
     for challenge in challenges {
-      if let value = data[challenge], !value.isEmpty { decoded[challenge] = value }
+      if let value = data[challenge] as? String, !value.isEmpty { decoded[challenge] = value }
     }
     return decoded
   }
 
-  private func runtime() throws -> JSContext {
-    if let context { return context }
+  private func runtime() throws -> JSValue {
+    if let entryPoint { return entryPoint }
     guard let machine = JSVirtualMachine(), let context = JSContext(virtualMachine: machine) else {
       throw SolverError(reason: "JavaScriptCore is unavailable")
     }
@@ -76,11 +81,20 @@ actor YouTubeNSolver {
     }
     context.evaluateScript(Self.shim)
     try load(context, "yt.solver.core")
-    guard let probe = context.evaluateScript("typeof jsc?.default === 'function'"),
-      probe.toBool()
+    let solve = try Self.makeEntryPoint(in: context)
+    entryPoint = solve
+    return solve
+  }
+
+  static func makeEntryPoint(in context: JSContext) throws -> JSValue {
+    guard let entryPoint = context.evaluateScript("""
+      typeof jsc?.default === 'function' && (function(input) {
+        try { return jsc.default(input); }
+        catch (error) { return { type: "error", message: String(error && error.message || error) }; }
+      })
+      """), entryPoint.toBool()
     else { throw SolverError(reason: "the solver core did not load") }
-    self.context = context
-    return context
+    return entryPoint
   }
 
   private func load(_ context: JSContext, _ name: String) throws {
@@ -95,23 +109,5 @@ actor YouTubeNSolver {
     guard context.evaluateScript(source) != nil else {
       throw SolverError(reason: "\(name).js failed to load")
     }
-  }
-
-  // The input travels as a JSON literal; the output travels back as JSON so
-  // no JavaScriptCore value ever crosses into Swift beyond one string.
-  private func evaluate(_ context: JSContext, _ input: [String: Any]) throws -> [String: Any] {
-    let data = try JSONSerialization.data(withJSONObject: input)
-    let source = """
-      (function() {
-        var input = \(String(decoding: data, as: UTF8.self));
-        try { return JSON.stringify(jsc.default(input)); }
-        catch (error) { return JSON.stringify({ type: "error", message: String(error && error.message || error) }); }
-      })()
-      """
-    guard let value = context.evaluateScript(source), let text = value.toString(),
-      let result = text.data(using: .utf8),
-      let response = try JSONSerialization.jsonObject(with: result) as? [String: Any]
-    else { throw SolverError(reason: "the solver returned no readable result") }
-    return response
   }
 }

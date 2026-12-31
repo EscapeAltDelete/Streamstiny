@@ -366,24 +366,27 @@ actor PlaybackResolver {
     var depth = 0
     var quoted = false
     var escaped = false
-    for index in html[start...].indices {
-      let char = html[index]
+    // JSON delimiters are ASCII. Scan the watch page's UTF-8 bytes directly,
+    // avoiding grapheme segmentation for large embedded player responses.
+    let bytes = html.utf8[start...]
+    for index in bytes.indices {
+      let byte = bytes[index]
       if quoted {
         if escaped {
           escaped = false
-        } else if char == "\\" {
+        } else if byte == 0x5C { // backslash
           escaped = true
-        } else if char == "\"" {
+        } else if byte == 0x22 {
           quoted = false
         }
-      } else if char == "\"" {
+      } else if byte == 0x22 { // quote
         quoted = true
-      } else if char == "{" {
+      } else if byte == 0x7B { // {
         depth += 1
-      } else if char == "}" {
+      } else if byte == 0x7D { // }
         depth -= 1
         if depth == 0 {
-          return Data(html[start...index].utf8)
+          return Data(bytes[...index])
         }
       }
     }

@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 
 // Account UI and Keychain are outside these network tests; use guest credentials.
 struct TwitchCredentials: Sendable {
@@ -72,7 +73,30 @@ private final class PlaybackProtocol: URLProtocol, @unchecked Sendable {
 }
 
 enum PlaybackResolverTests {
+  private static func checkPlayerBridge() throws {
+    // The CLI test bundle has no player resources. Exercise the real bridge
+    // with an echo function, including script text that must stay data.
+    let context = JSContext()!
+    context.evaluateScript("""
+      var jsc = { default(input) {
+        if (!input.requests) throw new Error("missing requests");
+        return { responses: [{ data: { sample: input.requests[0].challenges[0] } }],
+                 preprocessed_player: input.player };
+      }};
+      """)
+    let solve = try YouTubeNSolver.makeEntryPoint(in: context)
+    let script = "line one\n\"quoted\" \\ 🎬"
+    let input: [String: Any] = ["player": script, "requests": [["type": "n", "challenges": ["value"]]]]
+    let result = solve.call(withArguments: [input])?.toDictionary()
+    let responses = result?["responses"] as? [[String: Any]]
+    let data = responses?.first?["data"] as? [String: Any]
+    precondition(result?["preprocessed_player"] as? String == script && data?["sample"] as? String == "value")
+    let failure = solve.call(withArguments: [[String: Any]()])?.toDictionary()
+    precondition(failure?["message"] as? String == "missing requests")
+  }
+
   static func run() async throws {
+    try checkPlayerBridge()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [PlaybackProtocol.self]
     let resolver = PlaybackResolver(configuration: config)
@@ -363,6 +387,19 @@ enum PlaybackResolverTests {
       </AdaptationSet></Period></MPD>
       """
     let manifestKey = "manifest.googlevideo.com/live.mpd"
+    let scriptField = #","PLAYER_JS_URL":"/s/player/test/base.js""#
+    do {
+      let fresh = PlaybackResolver(configuration: config)
+      let prefix = #"var ytInitialPlayerResponse = {}; 🎬 var ytInitialPlayerResponse = "#
+      let dashOnly = player.replacingOccurrences(of: "hlsManifestUrl", with: "dashManifestUrl")
+        .replacingOccurrences(of: "master.m3u8", with: "live.mpd")
+        .replacingOccurrences(of: #""videoDetails":"#, with: #""title":"🎬 \"} {\\","videoDetails":"#)
+      PlaybackProtocol.prepare(["www.youtube.com/watch": (200, prefix + dashOnly + scriptField),
+        manifestKey: (200, liveMPD)])
+      let direct = try await fresh.resolve(StreamSource(provider: .youtube, key: "video"))
+      precondition(direct.variants?.first?.height == 2160 && PlaybackProtocol.count == 2,
+        "Direct DASH playback needs only the watch page and MPD")
+    }
     for status in [200, 503] {
       let fresh = PlaybackResolver(configuration: config)
       PlaybackProtocol.prepare(["www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + dual),
@@ -421,7 +458,7 @@ enum PlaybackResolverTests {
     PlaybackProtocol.prepare(["www.youtube.com/youtubei/v1/player:101": (403, ""),
       "www.youtube.com/youtubei/v1/player:3": (403, ""),
       "www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + player
-        + #","PLAYER_JS_URL":"/s/player/test/base.js""#),
+        + scriptField),
       "manifest.googlevideo.com/master.m3u8": (200, master)])
     let withScript = try await resolver.resolve(StreamSource(provider: .youtube, key: "video"))
     precondition(PlaybackProtocol.count == 4, "A stale cached session must refresh the page before the tv path can run")
@@ -436,6 +473,37 @@ enum PlaybackResolverTests {
       && PlaybackProtocol.count == 3,
       "The tv client must be asked with the script timestamp and its open tracks merged into the master")
     precondition(served.first?.liveAudio?.url.path == "/audio")
+
+    let alternate = avcOnly.replacingOccurrences(of: #""adaptiveFormats":"#,
+      with: #""dashManifestUrl":"https://manifest.googlevideo.com/live.mpd","adaptiveFormats":"#)
+    PlaybackProtocol.prepare([endpoint: (200, alternate), manifestKey: (200, liveMPD)])
+    let complete = try await withScript.expanded(with: withScript.variants ?? [])
+    precondition(complete.variants?.map(\.height) == [2160, 720] && PlaybackProtocol.count == 2,
+      "A complete alternate MPD needs no TV player request")
+
+    let missing = alternate.replacingOccurrences(of: "720", with: "1440")
+    let intermediate = tvOpen.replacingOccurrences(of: "3840", with: "2560")
+      .replacingOccurrences(of: "2160", with: "1440")
+    PlaybackProtocol.prepare([endpoint: (200, missing), manifestKey: (200, liveMPD),
+      "www.youtube.com/youtubei/v1/player:7": (200, intermediate)])
+    let filled = try await withScript.expanded(with: withScript.variants ?? [])
+    precondition(filled.variants?.map(\.height) == [2160, 1440, 720] && PlaybackProtocol.count == 3,
+      "Keep looking for advertised resolutions missing from the alternate MPD")
+
+    do {
+      let fresh = PlaybackResolver(configuration: config)
+      PlaybackProtocol.prepare(["www.youtube.com/watch": (200, "var ytInitialPlayerResponse = " + avcOnly + scriptField),
+        "www.youtube.com/s/player/test/base.js": (200, scriptBody),
+        "www.youtube.com/youtubei/v1/player:101": (403, ""),
+        "www.youtube.com/youtubei/v1/player:3": (200, player),
+        "manifest.googlevideo.com/master.m3u8": (200, master),
+        endpoint: (200, avcOnly), "www.youtube.com/youtubei/v1/player:7": (200, tvOpen)])
+      let initial = try await fresh.resolve(StreamSource(provider: .youtube, key: "video"))
+      let before = PlaybackProtocol.count
+      let upgraded = try await initial.expanded(with: initial.variants ?? [])
+      precondition(upgraded.variants?.map(\.height) == [2160, 720] && PlaybackProtocol.count == before + 2,
+        "4K discovery should reuse the script fetched for startup")
+    }
 
     // Cancellation may finish URLProtocol callbacks after the task returns; test it last.
     PlaybackProtocol.prepare(["video.example/master.m3u8": (200, master)])

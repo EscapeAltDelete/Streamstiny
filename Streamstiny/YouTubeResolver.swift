@@ -6,7 +6,7 @@ import Foundation
 actor YouTubeResolver {
   private struct Bootstrap: Sendable {
     let visitor: String?
-    let timestamp: Int?
+    var timestamp: Int?
     // The watch page's web player script. tv_samsung requests and the n-solver
     // both need it, but downloading it must never slow startup.
     let scriptURL: URL?
@@ -110,10 +110,9 @@ actor YouTubeResolver {
     pattern: #"signatureTimestamp\s*[:=]\s*(\d{7,9})"#)
   private static let lockedNParam = try! NSRegularExpression(pattern: #"([?&])n=[^&]*"#)
   private var bootstrap: Bootstrap?
-  private var scriptTimestamp: (url: URL, value: Int)?
   // One cached copy of the player script per resolver; it is megabytes, so
   // only playback that actually needs it ever downloads it.
-  private var script: (url: URL, content: String)?
+  private var script: (url: URL, content: String, timestamp: Int?)?
 
   init(session: URLSession) {
     self.session = session
@@ -130,7 +129,7 @@ actor YouTubeResolver {
     // A cached session can expire early. Retry once with a fresh page.
     if !source.isYouTubeChannel, let cached = bootstrap, Date().timeIntervalSince(cached.created) < 1800 {
       do {
-        return try await resolve(videoID: source.key, bootstrap: cached, page: nil)
+        return try await resolve(videoID: source.key, bootstrap: cached, pageHeights: [])
       } catch {
         try Task.checkCancellation()
       }
@@ -144,20 +143,30 @@ actor YouTubeResolver {
       }
       videoID = identifier
     }
-    bootstrap = page.bootstrap
-    return try await resolve(videoID: videoID, bootstrap: page.bootstrap, page: page.player)
-  }
-
-  private func resolve(videoID: String, bootstrap: Bootstrap, page: PlayerResponse?)
-    async throws -> PlaybackMedia
-  {
-    // Prefer the page's directly supplied live HLS.
-    if let page, page.videoDetails?.videoId == videoID,
-      let media = try? await playable(page, videoID: videoID, bootstrap: bootstrap, pageHeights: page.heights)
+    var context = page.bootstrap
+    let matching = page.player?.videoDetails?.videoId == videoID ? page.player : nil
+    // Both HLS and DASH from the watch page can start without the player script.
+    if let matching,
+      let media = try? await playable(matching, videoID: videoID, bootstrap: context, pageHeights: [])
     {
       try Task.checkCancellation()
+      bootstrap = context
       return media
     }
+    try Task.checkCancellation()
+    if page.player?.videoDetails != nil, page.player?.streamingData?.hlsManifestUrl == nil,
+      let url = context.scriptURL {
+      // Some public HLS responses still work if the timestamp is unavailable.
+      context.timestamp = try? await playerScript(url).timestamp
+      try Task.checkCancellation()
+    }
+    bootstrap = context
+    return try await resolve(videoID: videoID, bootstrap: context, pageHeights: matching?.heights ?? [])
+  }
+
+  private func resolve(videoID: String, bootstrap: Bootstrap, pageHeights: Set<Int>)
+    async throws -> PlaybackMedia
+  {
     // A slow client must not hold up another client's usable HLS response.
     return try await withThrowingTaskGroup(of: PlaybackMedia.self) { group in
       for client in [Client.vision, .android] {
@@ -167,7 +176,7 @@ actor YouTubeResolver {
             throw response.playabilityStatus.map(self.failure) ?? PlaybackFailure.unavailable
           }
           return try await self.playable(response, videoID: videoID, bootstrap: bootstrap,
-            pageHeights: page?.videoDetails?.videoId == videoID ? page?.heights ?? [] : [])
+            pageHeights: pageHeights)
         }
       }
       var lastError: Error = PlaybackFailure.unavailable
@@ -197,30 +206,15 @@ actor YouTubeResolver {
       else { return nil }
       return candidate
     }
-    var timestamp: Int?
-    // Only a page without its own HLS ever reaches the client race, and only
-    // that race needs a timestamp at startup.
-    let suppliedMedia = player?.streamingData?.hlsManifestUrl != nil
-    if !suppliedMedia, player?.videoDetails != nil, let scriptURL {
-      if let cached = scriptTimestamp, cached.url == scriptURL {
-        timestamp = cached.value
-      } else {
-        do {
-          let text = String(decoding: try await fetch(URLRequest(url: scriptURL)), as: UTF8.self)
-          timestamp = Self.timestamp(in: text)
-          if let timestamp { scriptTimestamp = (scriptURL, timestamp) }
-        } catch {
-          try Task.checkCancellation()
-          // Some public HLS responses do not need a script timestamp.
-        }
-      }
-    }
-    return (player, Bootstrap(visitor: visitor, timestamp: timestamp, scriptURL: scriptURL))
+    return (player, Bootstrap(visitor: visitor, timestamp: nil, scriptURL: scriptURL))
   }
 
   private func pagePlayer(in html: String) -> PlayerResponse? {
     // The name also appears in script strings before the actual JSON assignment.
-    for match in Self.playerAssignment.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+    var remaining = NSRange(html.startIndex..., in: html)
+    while let match = Self.playerAssignment.firstMatch(in: html, range: remaining) {
+      let next = match.range.location + match.range.length
+      remaining = NSRange(location: next, length: remaining.location + remaining.length - next)
       guard let range = Range(match.range(at: 1), in: html),
         let data = PlaybackResolver.jsonData(in: html, from: range.lowerBound),
         let player = try? decoder.decode(PlayerResponse.self, from: data),
@@ -286,12 +280,15 @@ actor YouTubeResolver {
     media.additionalQualities = { [self] in
       // Prefer the provider's synchronized MPD over constructing a live window.
       // Some broadcasts supply it without listing any adaptive format heights.
+      func completeManifest(_ tracks: [HLSVariant], covering heights: Set<Int>) -> Bool {
+        tracks.contains { $0.height >= 2160 } &&
+          heights.isSubset(of: (variants + tracks).map(\.height))
+      }
       var manifestTracks: [HLSVariant] = []
       if let dash {
         manifestTracks = (try? await session.dashVariants(at: dash)) ?? []
         try Task.checkCancellation()
-        if manifestTracks.contains(where: { $0.height >= 2160 }),
-          advertised.isSubset(of: (variants + manifestTracks).map(\.height)) {
+        if completeManifest(manifestTracks, covering: advertised) {
           return (manifestTracks, advertised)
         }
       }
@@ -313,6 +310,10 @@ actor YouTubeResolver {
       }
       try Task.checkCancellation()
       let live = Self.liveTracks(other)
+      // The alternate MPD can be complete even when VR has no direct VP9 URLs.
+      if live.isEmpty, completeManifest(manifestTracks, covering: heights) {
+        return (manifestTracks, heights)
+      }
       var tracks = HLSVariant.merging(manifestTracks, with: live)
       // Some broadcasts return only AVC to VR, even when the watch page lists
       // VP9. A cached session may have no page metadata at all.
@@ -362,8 +363,8 @@ actor YouTubeResolver {
     async throws -> (tracks: [HLSVariant], heights: Set<Int>)
   {
     guard let scriptURL = bootstrap.scriptURL else { return ([], []) }
-    let script = try await scriptContent(scriptURL)
-    guard let timestamp = Self.timestamp(in: script) ?? bootstrap.timestamp else { return ([], []) }
+    let script = try await playerScript(scriptURL)
+    guard let timestamp = script.timestamp ?? bootstrap.timestamp else { return ([], []) }
     let tv = try await player(videoID, client: .tvSamsung,
       bootstrap: Bootstrap(visitor: bootstrap.visitor, timestamp: timestamp, scriptURL: scriptURL))
     guard tv.videoDetails?.videoId == videoID, tv.playabilityStatus?.status == "OK" else {
@@ -375,15 +376,17 @@ actor YouTubeResolver {
     for address in (tv.streamingData?.adaptiveFormats ?? []).compactMap(\.url) {
       if let locked = Self.lockedN(address), !challenges.contains(locked) { challenges.append(locked) }
     }
-    let deciphered = try await solver.decipher(challenges, player: script, scriptURL: scriptURL)
+    let deciphered = try await solver.decipher(challenges, player: script.content, scriptURL: scriptURL)
     return (Self.liveTracks(tv, deciphered: challenges.isEmpty ? nil : deciphered), tv.heights)
   }
 
-  private func scriptContent(_ url: URL) async throws -> String {
-    if let cached = script, cached.url == url { return cached.content }
+  private func playerScript(_ url: URL) async throws -> (url: URL, content: String, timestamp: Int?) {
+    if let cached = script, cached.url == url { return cached }
     let text = String(decoding: try await fetch(URLRequest(url: url)), as: UTF8.self)
-    script = (url, text)
-    return text
+    let loaded = (url: url, content: text, timestamp: Self.timestamp(in: text))
+    // A transient HTML/error response must not poison future attempts.
+    if loaded.timestamp != nil { script = loaded }
+    return loaded
   }
 
   // Both CDN tracks use the same sequence numbers. Give FFmpeg a rolling
